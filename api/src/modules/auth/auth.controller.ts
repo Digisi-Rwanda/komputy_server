@@ -5,6 +5,7 @@ import { CurrentUser } from "@/core/auth/decorators";
 import { TokenService } from "@/core/auth/tokens";
 import type { SessionUser } from "@/core/http/context";
 import { AppError } from "@/core/http/errors";
+import { RawResponse } from "@/core/http/envelope";
 import { Route } from "@/core/http/route";
 import {
   AcceptInviteDto, EmailDto, InviteOut, JwksOut, MessageOut, MfaDto, NextOut, OkOut, ResetDto, SessionOut, SignInDto, SignInOut, SignOutDto, SignUpDto, StepUpDto, StepUpOut, SupportOut, TokenDto,
@@ -65,6 +66,7 @@ export class AuthController {
 
   @Get("jwks")
   @Route({ auth: "public", out: JwksOut })
+  @RawResponse() // jose (web proxy.ts) needs a bare JWK Set, not the {success,data} envelope
   jwks() { return this.tokens.jwks(); }
 
   @Get("invites/:id")
