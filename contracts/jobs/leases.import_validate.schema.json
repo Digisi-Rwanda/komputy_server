@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.import_validate",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "batchId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "stage": {
+        "enum": [
+          "parse",
+          "validate"
+        ]
+      },
+      "fileId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "batchId",
+      "stage",
+      "fileId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "rows": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "errors": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "warnings": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "rows",
+      "errors",
+      "warnings"
+    ]
+  }
+}
