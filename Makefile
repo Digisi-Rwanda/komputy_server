@@ -1,16 +1,55 @@
-.PHONY: dev migrate api worker test lint contracts
-dev:        ## local services (MinIO); reuses the web app's Postgres on :5440
-	docker compose up -d minio
-migrate:    ## engine schema + queue tables
-	uv run alembic upgrade head && uv run procrastinate --app=komputy.queue.app schema --apply 2>/dev/null || true
-api:
-	uv run uvicorn komputy.app:app --reload --port 8100
-worker:     ## both queues in one process (dev)
-	uv run procrastinate --app=komputy.queue.app worker --queues=io,calc --concurrency=2
+SHELL := /bin/bash
+COMPOSE := docker compose -f infra/docker-compose.yml
+.PHONY: install infra infra-down up down reset env migrate seed dev test types golden keys
+
+install:
+	cd api && npm ci
+	cd workers && uv sync
+
+infra:
+	$(COMPOSE) up -d
+
+infra-down:
+	$(COMPOSE) down
+
+# Whole local stack: infra (healthy), .env + JWT keys, migrations, then API, workers and the web app (../komputy_web).
+up: env
+	$(COMPOSE) up -d --wait
+	$(MAKE) migrate
+	{ cat Procfile.dev; echo 'web: cd ../komputy_web && API_URL=http://localhost:4100 npm run dev'; } > .Procfile.up
+	uvx honcho -f .Procfile.up -e .env start
+
+down:
+	$(COMPOSE) down
+
+reset:
+	$(COMPOSE) down -v
+
+# .env from .env.example on first run; fills JWT keys when JWT_PRIVATE_KEY is empty.
+env:
+	@test -f .env || cp .env.example .env
+	@grep -q '^JWT_PRIVATE_KEY=.' .env || { sed -i '/^JWT_P[A-Z]*_KEY=/d' .env; $(MAKE) -s keys >> .env; echo "generated JWT keys into .env"; }
+
+migrate:
+	cd api && npm run db:migrate
+
+seed:
+	cd api && npm run db:seed
+
+# honcho (Procfile runner) via uvx so no global install is needed.
+dev:
+	uvx honcho -f Procfile.dev -e .env start
+
 test:
-	uv run pytest -q
-lint:
-	uv run ruff check src tests && uv run ruff format --check src tests
-contracts:  ## OpenAPI → typed client in the web app
-	uv run python -c "import json;from komputy.app import app;print(json.dumps(app.openapi(),indent=1))" > contracts/openapi.json
-	cd ../komputy_web && npx openapi-typescript ../komputy_server/contracts/openapi.json -o src/server/engine/schema.d.ts
+	cd api && npx vitest run
+	cd workers && uv run pytest
+
+types:
+	node contracts/gen.mjs
+	cd api && npm run openapi
+
+golden:
+	cd workers && uv run pytest tests/golden -m golden
+
+keys:
+	@node -e 'const {generateKeyPairSync}=require("crypto");const k=generateKeyPairSync("ed25519");const e=s=>s.replace(/\n/g,"\\n");console.log("JWT_PRIVATE_KEY="+e(k.privateKey.export({type:"pkcs8",format:"pem"})));console.log("JWT_PUBLIC_KEY="+e(k.publicKey.export({type:"spki",format:"pem"})))'
