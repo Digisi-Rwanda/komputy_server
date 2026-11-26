@@ -1,0 +1,40 @@
+"""SQLAlchemy Core over the Drizzle-owned schema. Python never migrates; it reflects."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from sqlalchemy import MetaData, Table, text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+from komputy_workers.runtime.config import settings
+
+engine = create_async_engine(settings.DATABASE_URL, pool_pre_ping=True, pool_size=settings.DB_POOL_MAX)
+metadata = MetaData()
+
+
+async def _reflect() -> None:
+    if not metadata.tables:
+        async with engine.connect() as conn:
+            await conn.run_sync(metadata.reflect, schema=None)
+
+
+def table(name: str) -> Table:
+    """Reflected table; call inside tenant_tx (which loads the schema)."""
+    return metadata.tables[name]
+
+
+@asynccontextmanager
+async def tenant_tx(tenant_id: str) -> AsyncIterator[AsyncConnection]:
+    """One transaction with RLS scoped to tenant_id (set_config is transaction-local)."""
+    await _reflect()
+    async with engine.begin() as conn:
+        await conn.execute(text("select set_config('app.tenant_id', :t, true)"), {"t": tenant_id})
+        yield conn
+
+
+@asynccontextmanager
+async def system_tx() -> AsyncIterator[AsyncConnection]:
+    """Cross-tenant transaction (crons): app.tenant_id stays unset, so RLS lets every row through by design."""
+    await _reflect()
+    async with engine.begin() as conn:
+        yield conn
