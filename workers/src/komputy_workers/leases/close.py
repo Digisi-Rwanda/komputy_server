@@ -1,0 +1,226 @@
+"""Journal batch generation (C = komputy_server apps/leases/close.py). batch(P) = books through P − posted through P−1;
+anything beyond P's own month is a catch-up line, so locked months are never rewritten."""
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+
+from komputy_workers.contracts import LeasesGenerateJournalsPayload
+from komputy_workers.leases.common import checksum, entity_of, invalid, new_id, now
+from komputy_workers.leases.domain.dates import month_end
+from komputy_workers.leases.domain.engine import build_cash_flows
+from komputy_workers.runtime.db import table, tenant_tx
+from komputy_workers.runtime.events import publish
+from komputy_workers.runtime.registry import JobContext, job
+
+STEPS = ["cutoff", "rates", "events", "generate", "matching", "reconcile", "approve", "post"]
+ZERO = Decimal(0)
+TOL = Decimal("0.005")
+C = Decimal("0.01")
+
+
+async def books_of(conn: Any, tenant_id: str) -> list[Any]:
+    t = table("lease_books")
+    return list((await conn.execute(select(t).where(t.c.tenant_id == tenant_id))).all())
+
+
+async def source_checksum(conn: Any, tenant_id: str) -> str:
+    """C:95. Nest recomputes this for the `generate` step issue (same sha256 of [[lease_id, chain_checksum], ...])."""
+    t = table("lease_books")
+    rows = (
+        await conn.execute(
+            select(t.c.lease_id, t.c.chain_checksum).where(t.c.tenant_id == tenant_id).order_by(t.c.lease_id)
+        )
+    ).all()
+    return checksum([list(r) for r in rows])
+
+
+async def posted_of(conn: Any, tenant_id: str) -> dict[str, dict[str, Decimal]]:
+    t = table("lease_posted_balances")
+    out: dict[str, dict[str, Decimal]] = defaultdict(dict)
+    for r in (await conn.execute(select(t).where(t.c.tenant_id == tenant_id))).all():
+        out[r.lease_id][r.account] = r.amount
+    return out
+
+
+async def build_batch_lines(conn: Any, tenant_id: str, key: str) -> list[dict[str, Any]]:
+    """C:275-317."""
+    posted = await posted_of(conn, tenant_id)
+    out: list[dict[str, Any]] = []
+    for b in await books_of(conn, tenant_id):
+        if not b.journals:
+            continue
+        through: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        normal: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+        for j in b.journals:
+            if j["month"] > key:
+                continue
+            signed = Decimal(j["debit"]) - Decimal(j["credit"])
+            through[j["account"]] += signed
+            if j["month"] == key:
+                normal[(j["account"], j["kind"])] += signed
+        normal_by_acc: dict[str, Decimal] = defaultdict(lambda: ZERO)
+        for (acc, kind), v in normal.items():
+            normal_by_acc[acc] += v
+            if v:
+                out.append(
+                    {
+                        "leaseId": b.lease_id,
+                        "account": acc,
+                        "kind": kind,
+                        "debit": v if v > 0 else ZERO,
+                        "credit": -v if v < 0 else ZERO,
+                        "catchUp": False,
+                    }
+                )
+        for acc in set(through) | set(posted.get(b.lease_id, {})):
+            due = through[acc] - posted.get(b.lease_id, {}).get(acc, ZERO) - normal_by_acc[acc]
+            if abs(due) >= TOL:  # back-dated change affecting locked months
+                out.append(
+                    {
+                        "leaseId": b.lease_id,
+                        "account": acc,
+                        "kind": "remeasurement",
+                        "debit": due if due > 0 else ZERO,
+                        "credit": -due if due < 0 else ZERO,
+                        "catchUp": True,
+                    }
+                )
+    return out
+
+
+async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: str) -> int:
+    """C:394-442: scheduled payments this month become 'late' rows until an AP/bank file is matched."""
+    start, end = f"{period}-01", month_end(period)
+    ct, lt, bt, vt = table("lease_counterparties"), table("leases"), table("lease_books"), table("lease_versions")
+    pt = table("lease_actual_payments")
+    names = dict((await conn.execute(select(ct.c.id, ct.c.name).where(ct.c.tenant_id == tenant_id))).all())
+    n = 0
+    for lease in (
+        await conn.execute(
+            select(lt, bt.c.exempt).join(bt, bt.c.lease_id == lt.c.id).where(lt.c.tenant_id == tenant_id)
+        )
+    ).all():
+        if lease.exempt:
+            continue
+        last = (
+            await conn.execute(
+                select(vt).where(vt.c.lease_id == lease.id, vt.c.status == "approved").order_by(vt.c.n.desc()).limit(1)
+            )
+        ).first()
+        if last is None or last.event == "termination":
+            continue
+        for i, f in enumerate(build_cash_flows(last.terms)):
+            if start <= f.date <= end and f.amount:
+                await conn.execute(
+                    pt.insert().values(
+                        id=new_id(),
+                        tenant_id=tenant_id,
+                        close_id=close_id,
+                        date=date.fromisoformat(f.date),
+                        vendor=names.get(lease.counterparty_id, "-"),
+                        amount=ZERO,
+                        reference=f"EXP-{period.replace('-', '')}-{lease.code}-{i}",
+                        lease_id=lease.id,
+                        expected=f.amount,
+                        match="late",
+                    )
+                )
+                n += 1
+    return n
+
+
+@job("leases.generate_journals")
+async def generate_journals(payload: LeasesGenerateJournalsPayload, ctx: JobContext) -> dict:
+    """C:320-388 data part (N3 checks role and runs the audit)."""
+    tid, user = payload.tenantId, payload.requestedBy or ""
+    crt, jbt, jlt, pt, pdt = (
+        table("lease_close_runs"),
+        table("lease_journal_batches"),
+        table("lease_journal_lines"),
+        table("lease_actual_payments"),
+        table("lease_periods"),
+    )
+    async with tenant_tx(tid) as conn:
+        c = (
+            await conn.execute(
+                select(crt).where(crt.c.tenant_id == tid, crt.c.id == payload.closeRunId).with_for_update()
+            )
+        ).first()
+        if c is None:
+            raise invalid("Start the close first.")
+        key = c.period
+        p = (await conn.execute(select(pdt).where(pdt.c.tenant_id == tid, pdt.c.key == key).with_for_update())).first()
+        if p is None or p.status == "locked":
+            raise invalid("This period is locked.")
+        steps = [dict(s) for s in c.steps]
+        if steps[STEPS.index("generate")]["status"] == "locked":
+            raise invalid("Finish the earlier steps first.")
+        if c.batch_id:
+            old = (await conn.execute(select(jbt).where(jbt.c.id == c.batch_id))).first()
+            if old and old.status != "draft":
+                raise invalid("The batch is already approved. Reopen it to regenerate.")
+            if old:
+                await conn.execute(jbt.delete().where(jbt.c.id == old.id))  # lines cascade
+        e = await entity_of(conn, tid, lock=True)
+        seq = e.batch_seq + 1
+        await conn.execute(
+            table("lease_entities").update().where(table("lease_entities").c.id == e.id).values(batch_seq=seq)
+        )
+        batch_id, code = new_id(), f"JB-{key.replace('-', '')}-{seq:03d}"
+        await conn.execute(
+            jbt.insert().values(
+                id=batch_id,
+                tenant_id=tid,
+                code=code,
+                period=key,
+                type="period",
+                status="draft",
+                source_checksum=await source_checksum(conn, tid),
+                idempotency_key=f"{tid}:{key}:{seq}",
+                created_by=user,
+            )
+        )
+        lines = await build_batch_lines(conn, tid, key)
+        if lines:
+            await conn.execute(
+                jlt.insert(),
+                [
+                    {
+                        "tenant_id": tid,
+                        "batch_id": batch_id,
+                        "lease_id": ln["leaseId"],
+                        "account": ln["account"],
+                        "kind": ln["kind"],
+                        "debit": ln["debit"].quantize(C),
+                        "credit": ln["credit"].quantize(C),
+                        "catch_up": ln["catchUp"],
+                    }
+                    for ln in lines
+                ],
+            )
+        n_pay = 0
+        if not (await conn.execute(select(pt.c.id).where(pt.c.close_id == c.id).limit(1))).first():
+            n_pay = await expected_payments(conn, tid, c.id, key)
+
+        at = now().isoformat()
+        steps[STEPS.index("generate")].update(status="done", doneBy=user, doneAt=at)
+        nxt = steps[STEPS.index("matching")]
+        if nxt["status"] == "locked":
+            nxt["status"] = "todo"
+        for sid in ("reconcile", "approve", "post"):  # regenerating invalidates later steps
+            s = steps[STEPS.index(sid)]
+            if s["status"] != "locked":
+                s.update(
+                    status="todo"
+                    if sid == "reconcile" and steps[STEPS.index("matching")]["status"] in ("done", "warning")
+                    else "locked",
+                    doneBy=None,
+                    doneAt=None,
+                )
+        await conn.execute(crt.update().where(crt.c.id == c.id).values(batch_id=batch_id, steps=steps))
+    await publish(tid, "leases.close.generated", {"period": key, "batchId": batch_id})
+    return {"batchId": batch_id, "code": code, "lines": len(lines), "expectedPayments": n_pay}
