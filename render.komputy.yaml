@@ -79,7 +79,7 @@ projects:
             plan: standard
             numInstances: 2
             buildCommand: npm ci --include=dev && npm run build
-            preDeployCommand: node dist/migrate.js
+            preDeployCommand: node dist/migrate.js && node scripts/load-legacy-snapshot.cjs
             startCommand: node dist/main.js
             healthCheckPath: /health
             autoDeployTrigger: checksPass
