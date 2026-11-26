@@ -1,0 +1,29 @@
+// Zod request/response schemas for leases/reports (owner: N3). Money/rates: use `decimal` from core/http/dto.
+import { z } from "zod";
+import { decimal, dto } from "@/core/http/dto";
+
+export const REPORT_KINDS = ["roll_forward", "maturity", "current_split", "disclosure"] as const;
+export class ReportDto extends dto(z.object({ kind: z.enum(REPORT_KINDS), period: z.string().max(7) })) {}
+export class PortfolioQueryDto extends dto(z.object({ period: z.string().regex(/^\d{4}-\d{2}$/).optional() })) {}
+/** workers/leases/reports.py portfolio(): every amount is a 2dp decimal string. */
+const PortfolioRow = z.looseObject({
+  id: z.string(), code: z.string(), name: z.string(), counterparty: z.string(), assetClass: z.string(), entity: z.string(), start: z.string().nullable(), end: z.string().nullable(),
+  liability: decimal.nullable(), rouAsset: decimal.nullable(), current: decimal.nullable(), nonCurrent: decimal.nullable(), rate: z.string().nullable(), status: z.string(),
+  exempt: z.string().nullable(), createdBy: z.string(), currency: z.string(), verificationFailed: z.boolean(), updatedAt: z.string(),
+});
+export const PortfolioOut = z.object({
+  period: z.string(), currency: z.string(), register: z.array(PortfolioRow),
+  overview: z.object({
+    liability: decimal, rou: decimal, current: decimal, nonCurrent: decimal, due30: decimal, due30Count: z.number(), expiring12: z.number(), active: z.number(), entities: z.number(),
+    byClass: z.array(z.tuple([z.string(), decimal])),
+    rollForward: z.array(z.object({ label: z.string(), value: decimal, kind: z.literal("total").optional() })),
+    /** [leaseId, code, name, counterparty, end, liability] */
+    expiries: z.array(z.tuple([z.string(), z.string(), z.string(), z.string(), z.string(), decimal])),
+    maturity: z.array(z.tuple([z.string(), decimal])), rouByClass: z.array(z.tuple([z.string(), decimal, decimal])),
+    depreciationYtd: decimal, interestYtd: decimal, paymentsYtd: decimal, fyFrom: z.string(),
+  }),
+});
+export const KindsOut = z.array(z.object({ kind: z.enum(REPORT_KINDS), label: z.string(), description: z.string() }));
+export const QueuedOut = z.object({ queued: z.literal(true), fileId: z.string() });
+export const ReportsOut = z.array(z.object({ id: z.string(), fileName: z.string(), kind: z.string().nullable(), period: z.string().nullable(), size: z.number().nullable(), createdBy: z.string().nullable(), createdAt: z.string().nullable() }));
+export const UrlOut = z.object({ url: z.string() });
