@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ecl.report",
+  "queue": "ecl-io",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "runId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "reportKind": {
+        "enum": [
+          "stage",
+          "rollforward",
+          "coverage",
+          "exceptions",
+          "recon",
+          "board",
+          "pd_calcs",
+          "ecl_preview"
+        ]
+      },
+      "format": {
+        "enum": [
+          "xlsx",
+          "csv"
+        ]
+      },
+      "compareRunId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "runId",
+      "reportKind",
+      "format",
+      "compareRunId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fileId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "filename": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "fileId",
+      "filename"
+    ]
+  }
+}
