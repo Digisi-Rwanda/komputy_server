@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.event_preview",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "leaseId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "event": {
+        "type": "object"
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "leaseId",
+      "event",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "errors": {
+        "type": "object"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "segment": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "journals": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "draft": {
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "errors",
+      "ok",
+      "segment",
+      "journals",
+      "draft"
+    ]
+  }
+}
