@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ecl.compute",
+  "queue": "ecl-calc",
+  "retry": false,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "runId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "engineVersion": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "tenantId",
+      "runId",
+      "requestedBy",
+      "engineVersion"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "needs_review",
+          "failed"
+        ]
+      },
+      "totalEcl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^-?\\d+(\\.\\d+)?$"
+      },
+      "loans": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "failureStage": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "status",
+      "totalEcl",
+      "loans",
+      "failureStage"
+    ]
+  }
+}
