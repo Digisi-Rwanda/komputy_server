@@ -1,0 +1,34 @@
+name: komputy
+services:
+  postgres:
+    image: postgres:17
+    environment: { POSTGRES_USER: komputy, POSTGRES_PASSWORD: komputy, POSTGRES_DB: komputy }
+    ports: ["5450:5432"]
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U komputy"], interval: 5s, retries: 10 }
+  redis:
+    image: redis:7
+    # BullMQ needs noeviction; AOF so queued jobs survive a restart.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: ["6450:6379"]
+    volumes: [redis:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 10 }
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment: { MINIO_ROOT_USER: komputy, MINIO_ROOT_PASSWORD: komputy-secret }
+    ports: ["9050:9000", "9051:9001"]
+    volumes: [minio:/data]
+    healthcheck: { test: ["CMD", "mc", "ready", "local"], interval: 5s, retries: 10 }
+  minio-init:
+    image: minio/mc
+    depends_on: { minio: { condition: service_healthy } }
+    entrypoint: >
+      sh -c "mc alias set local http://minio:9000 komputy komputy-secret &&
+             mc mb --ignore-existing local/komputy &&
+             mc anonymous set none local/komputy"
+  mailpit:
+    image: axllent/mailpit
+    ports: ["1050:1025", "8050:8025"]
+    healthcheck: { test: ["CMD", "/mailpit", "readyz"], interval: 5s, retries: 10 }
+volumes: { pg: {}, redis: {}, minio: {} }
