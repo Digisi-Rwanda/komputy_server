@@ -1,0 +1,97 @@
+import { expect, test } from "vitest";
+import type { Principal } from "@/domain/auth/policy";
+import {
+  canDecideVersion,
+  completeStepState,
+  initialSteps,
+  inForce,
+  legacyRole,
+  monthEnd,
+  monthsBetween,
+  nextMonthKey,
+  registerStatus,
+  termYears,
+  type VersionLike,
+} from ".";
+
+const p = (o: Partial<Principal>): Principal => ({
+  userId: "u",
+  email: "",
+  name: "",
+  sessionId: "",
+  mfa: true,
+  staff: null,
+  tenantId: "t",
+  membershipId: null,
+  workspaceRole: "member",
+  services: { ecl: "none", leases: "none" },
+  ...o,
+});
+const v = (o: Partial<VersionLike>): VersionLike => ({
+  n: 1,
+  status: "approved",
+  event: "initial",
+  effectiveDate: "2026-01-01",
+  reason: "",
+  createdBy: "a",
+  submittedBy: "a",
+  terms: { commencementDate: "2026-01-01", endDate: "2030-12-31" },
+  assessment: {},
+  rate: {},
+  scopeDecrease: null,
+  calcAt: null,
+  calcChecksOk: null,
+  ...o,
+});
+
+test("roles map onto the engine vocabulary", () => {
+  expect(legacyRole(p({ workspaceRole: "admin" }))).toBe("administrator");
+  expect(legacyRole(p({ services: { ecl: "none", leases: "preparer" } }))).toBe(
+    "analyst",
+  );
+  expect(legacyRole(p({ services: { ecl: "none", leases: "poster" } }))).toBe(
+    "poster",
+  );
+});
+test("dates match the engine", () => {
+  expect(monthEnd("2028-02")).toBe("2028-02-29");
+  expect(nextMonthKey("2026-12")).toBe("2027-01");
+  expect(monthsBetween("2026-01-31", "2026-02-28")).toBe(1);
+  expect(termYears("2027-01-01", "2029-12-31")).toBe(3);
+});
+test("maker-checker", () => {
+  expect(canDecideVersion("a", { createdBy: "a", submittedBy: "b" })).toBe(
+    false,
+  );
+  expect(canDecideVersion("c", { createdBy: "a", submittedBy: "b" })).toBe(
+    true,
+  );
+});
+test("register status", () => {
+  expect(registerStatus([v({ status: "draft" })], "2026-11-01")).toBe("draft");
+  expect(
+    registerStatus(
+      [v({}), v({ n: 2, status: "in_review", event: "term" })],
+      "2026-11-01",
+    ),
+  ).toBe("submitted");
+  expect(
+    registerStatus([v({ terms: { endDate: "2027-06-30" } })], "2026-11-01"),
+  ).toBe("expiring");
+  expect(
+    registerStatus([v({}), v({ n: 2, event: "modification" })], "2026-11-01"),
+  ).toBe("modified");
+  expect(
+    registerStatus([v({}), v({ n: 2, event: "termination" })], "2026-11-01"),
+  ).toBe("terminated");
+});
+test("steps and setup in force", () => {
+  const s = completeStepState(initialSteps(), "cutoff", "u", "now", "", true);
+  expect([s[0].status, s[1].status]).toEqual(["warning", "todo"]);
+  const vs = [
+    { status: "approved", effectiveFrom: "2026-01-01", version: 1 },
+    { status: "approved", effectiveFrom: "2026-10-01", version: 2 },
+  ];
+  expect(inForce(vs, "2026-09-30")?.version).toBe(1);
+  expect(inForce(vs, "2025-01-01")?.version).toBe(1);
+});
