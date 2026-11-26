@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "notify.dispatch",
+  "queue": "default",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "event": {
+        "type": "string"
+      },
+      "data": {
+        "type": "object"
+      }
+    },
+    "required": [
+      "tenantId",
+      "event",
+      "data"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "delivered": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "delivered"
+    ]
+  }
+}
