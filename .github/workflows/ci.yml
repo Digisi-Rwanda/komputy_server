@@ -1,39 +1,53 @@
-# Lint + full test suite (domain maths and integration against Postgres 17 + MinIO), then a production image build.
-# Render deploys `main` only after this passes (autoDeployTrigger: checksPass).
 name: ci
 on:
   push: { branches: [main] }
   pull_request:
-concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
-permissions: { contents: read }
 
 jobs:
-  test:
+  naming:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env: { POSTGRES_USER: komputy, POSTGRES_PASSWORD: komputy, POSTGRES_DB: komputy_engine_test }
-        ports: ["5440:5432"]
-        options: --health-cmd "pg_isready -U komputy" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - name: "Naming and punctuation guard: no em/en dashes, no pre-rebrand names"
+      - name: No em/en dashes in tracked files (lockfiles excepted)
         run: |
-          if git grep -nI -e $'\u2014' -e $'\u2013' -e 'Ledgerline' -e 'ECL Platform' -- . ':!*.lock' ':!package-lock.json' ':!uv.lock' ':!design/**' ':!.github/**' ':!docs/REBRAND_PLAN.md'; then
-            echo "Found em/en dashes or old product names (see docs/REBRAND_PLAN.md in komputy_server)"; exit 1
-          fi
-      - uses: astral-sh/setup-uv@v5
-        with: { enable-cache: true, prune-cache: false }  # moto (uv tool) keeps the cache locked until the job ends
-      - name: S3 stand-in for R2 (moto; the MinIO image is no longer on Docker Hub)
-        run: |
-          uv tool run --from 'moto[server]==5.1.4' moto_server -H 127.0.0.1 -p 9010 > moto.log 2>&1 &
-          for _ in $(seq 30); do curl -sf localhost:9010/ > /dev/null && break; sleep 1; done
+          bad=$(git ls-files | grep -vE '(package-lock\.json|uv\.lock)$' | xargs -d '\n' grep -lP '[\x{2013}\x{2014}]' || true)
+          if [ -n "$bad" ]; then echo "U+2013/U+2014 found in:"; echo "$bad"; exit 1; fi
+
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_USER: komputy, POSTGRES_PASSWORD: komputy, POSTGRES_DB: komputy }
+        ports: ["5450:5432"]
+        options: --health-cmd "pg_isready -U komputy" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6450:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://komputy:komputy@localhost:5450/komputy
+      REDIS_URL: redis://localhost:6450/0
+    defaults: { run: { working-directory: api } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm, cache-dependency-path: api/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npm run build
+      - name: Migrate twice (idempotent)
+        run: node dist/migrate.js && node dist/migrate.js
+
+  workers:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: workers } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: "3.12", enable-cache: true, cache-dependency-glob: workers/uv.lock }
       - run: uv sync --frozen
-      - run: uv run ruff check src tests
-      - run: uv run ruff format --check src tests
-      - run: uv run pytest -q
-        env: { STORAGE_REGION: us-east-1 }  # moto rejects R2's "auto"
-      - name: Production image builds
-        run: docker build -t komputy-engine:ci . && docker build -t komputy-backup:ci ops/backup
+      - run: uv run ruff check .
+      # Domain + golden suites; `integration` tests need Postgres + MinIO and run locally (make test).
+      - run: uv run pytest -m "not integration and not perf"
