@@ -16,9 +16,9 @@ envVarGroups:
       - key: BULLMQ_PREFIX
         value: komputy
       - key: APP_URL
-        value: https://komputy-frontend.onrender.com
+        value: https://komputy.com
       - key: WEB_ORIGIN
-        value: https://komputy-frontend.onrender.com
+        value: https://komputy.com,https://www.komputy.com,https://komputy-frontend.onrender.com
       - key: MAIL_FROM
         value: Komputy <no-reply@komputy.com>
       - key: S3_REGION
@@ -57,6 +57,9 @@ projects:
             buildCommand: npm ci --include=dev && npm run build
             startCommand: npm start
             healthCheckPath: /healthz
+            domains:
+              - komputy.com
+              - www.komputy.com
             autoDeployTrigger: checksPass
             envVars:
               - key: NODE_VERSION
