@@ -1,3 +1,4 @@
+# Render Blueprint (path render.komputy.yaml: render.yaml is held by the paused legacy blueprint).
 # Komputy on Render: one project, production environment, Frankfurt.
 # Browser -> komputy-frontend (/api rewrite over the private network) -> komputy-backend.
 # komputy-jobs relays the outbox and runs crons; three Python workers run the IFRS 9 and IFRS 16 engines.
