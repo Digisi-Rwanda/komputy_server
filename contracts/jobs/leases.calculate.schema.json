@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.calculate",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "leaseId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "versionId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mode": {
+        "enum": [
+          "version",
+          "books"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "leaseId",
+      "versionId",
+      "mode",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "errors": {
+        "type": "object"
+      },
+      "liability": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^-?\\d+(\\.\\d+)?$"
+      },
+      "rou": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^-?\\d+(\\.\\d+)?$"
+      },
+      "checksOk": {
+        "type": "boolean"
+      },
+      "rows": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "computation": {
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "errors",
+      "liability",
+      "rou",
+      "checksOk",
+      "rows",
+      "computation"
+    ]
+  }
+}
