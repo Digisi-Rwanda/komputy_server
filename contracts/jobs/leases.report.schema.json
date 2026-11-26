@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.report",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "reportKind": {
+        "enum": [
+          "portfolio",
+          "lease_schedule",
+          "reconciliation",
+          "roll_forward",
+          "maturity",
+          "current_split",
+          "disclosure"
+        ]
+      },
+      "period": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^\\d{4}-\\d{2}$"
+      },
+      "leaseId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "fileId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 26
+      }
+    },
+    "required": [
+      "tenantId",
+      "reportKind",
+      "period",
+      "leaseId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fileId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "data": {
+        "type": [
+          "object",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "fileId",
+      "data"
+    ]
+  }
+}
