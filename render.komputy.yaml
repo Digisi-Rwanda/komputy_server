@@ -129,8 +129,8 @@ projects:
             rootDir: workers
             region: frankfurt
             plan: standard
-            buildCommand: pip install uv && uv sync --frozen --no-dev
-            startCommand: .venv/bin/komputy-worker --name py-ecl-io --queues ecl-io --concurrency 4
+            buildCommand: pip install uv && uv sync --frozen --no-dev --active
+            startCommand: komputy-worker --name py-ecl-io --queues ecl-io --concurrency 4
             maxShutdownDelaySeconds: 300
             autoDeployTrigger: checksPass
             buildFilter:
@@ -154,8 +154,8 @@ projects:
             rootDir: workers
             region: frankfurt
             plan: pro
-            buildCommand: pip install uv && uv sync --frozen --no-dev
-            startCommand: .venv/bin/komputy-worker --name py-ecl-calc --queues ecl-calc --concurrency 1
+            buildCommand: pip install uv && uv sync --frozen --no-dev --active
+            startCommand: komputy-worker --name py-ecl-calc --queues ecl-calc --concurrency 1
             maxShutdownDelaySeconds: 300
             autoDeployTrigger: checksPass
             buildFilter:
@@ -179,8 +179,8 @@ projects:
             rootDir: workers
             region: frankfurt
             plan: standard
-            buildCommand: pip install uv && uv sync --frozen --no-dev
-            startCommand: .venv/bin/komputy-worker --name py-leases --queues leases --concurrency 4
+            buildCommand: pip install uv && uv sync --frozen --no-dev --active
+            startCommand: komputy-worker --name py-leases --queues leases --concurrency 4
             maxShutdownDelaySeconds: 300
             autoDeployTrigger: checksPass
             buildFilter:
