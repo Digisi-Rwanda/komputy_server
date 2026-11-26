@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ecl.bundle",
+  "queue": "ecl-io",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "runId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "kind": {
+        "enum": [
+          "workbooks",
+          "inputs"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "runId",
+      "kind",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fileId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "filename": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "fileId",
+      "filename"
+    ]
+  }
+}
