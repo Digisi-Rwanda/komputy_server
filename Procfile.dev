@@ -1,0 +1,5 @@
+api: cd api && npm run dev
+nest-worker: cd api && npm run dev:worker
+py-ecl-io: cd workers && uv run komputy-worker --name py-ecl-io --queues ecl-io --concurrency 4
+py-ecl-calc: cd workers && uv run komputy-worker --name py-ecl-calc --queues ecl-calc --concurrency 1
+py-leases: cd workers && uv run komputy-worker --name py-leases --queues leases --concurrency 4
