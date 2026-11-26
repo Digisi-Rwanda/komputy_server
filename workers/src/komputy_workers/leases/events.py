@@ -1,0 +1,90 @@
+import copy
+from datetime import date
+from typing import Any
+
+from komputy_workers.contracts import LeasesEventPreviewPayload
+from komputy_workers.leases.common import (
+    D,
+    chain_of,
+    day_count,
+    is_exempt,
+    load,
+    segment_inputs,
+    validate_version,
+    version_ns,
+)
+from komputy_workers.leases.domain.dates import is_iso_date, month_key
+from komputy_workers.leases.domain.engine import compute
+from komputy_workers.runtime.db import tenant_tx
+from komputy_workers.runtime.registry import JobContext, job
+
+
+def event_version(vs: list[Any], ev: dict[str, Any]) -> tuple[Any, dict[str, str]]:
+    """S:734-772. Returns (unsaved version, field errors)."""
+    last = chain_of(vs)[-1]
+    terms = copy.deepcopy(last.terms)
+    eff = ev.get("effectiveDate") or ""
+    if not is_iso_date(eff):
+        return None, {"effectiveDate": "Choose the effective date."}
+    if ev.get("newAmount") and terms.get("paymentRule"):
+        steps = [s for s in terms["paymentRule"].get("amountSteps") or [] if s["from"] < eff]
+        terms["paymentRule"]["amountSteps"] = [*steps, {"from": eff, "amount": str(D(ev["newAmount"]))}]
+    if ev.get("newEndDate"):
+        if not is_iso_date(ev["newEndDate"]):
+            return None, {"endDate": "Enter a valid end date."}
+        terms["endDate"] = ev["newEndDate"]
+    if ev.get("event") not in ("index", "term", "modification", "termination"):
+        return None, {"event": "Unknown event type."}
+    rate = ev.get("rate") or {}
+    if ev["event"] in ("index", "termination"):
+        rate = last.rate  # index changes keep the original rate (IFRS 16.42(b)); termination needs none
+    return version_ns(
+        n=len(vs) + 1,
+        event=ev["event"],
+        effective_date=date.fromisoformat(eff),
+        reason=(ev.get("reason") or "").strip(),
+        terms=terms,
+        assessment=copy.deepcopy(last.assessment),
+        rate=rate,
+        scope_decrease=D(ev["scopeDecrease"]) if ev.get("scopeDecrease") else None,
+        termination_penalty=D(ev.get("terminationPenalty")) if ev["event"] == "termination" else None,
+    ), {}
+
+
+def draft_of(v: Any) -> dict[str, Any]:
+    """The version fields N3 inserts for start_event (web shapes)."""
+    return {
+        "n": v.n,
+        "event": v.event,
+        "effectiveDate": v.effective_date.isoformat(),
+        "reason": v.reason,
+        "terms": v.terms,
+        "assessment": v.assessment,
+        "rate": v.rate,
+        "scopeDecrease": str(v.scope_decrease) if v.scope_decrease is not None else None,
+        "terminationPenalty": str(v.termination_penalty) if v.termination_penalty is not None else None,
+    }
+
+
+@job("leases.event_preview")
+async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> dict:
+    """S:775-788 preview_event (modification, index, term, termination impact)."""
+    empty = {"ok": False, "segment": None, "journals": [], "draft": None}
+    async with tenant_tx(payload.tenantId) as conn:
+        lease, vs = await load(conn, payload.tenantId, payload.leaseId)
+        ch = chain_of(vs)
+        if not ch or is_exempt(ch[0]):
+            return {**empty, "errors": {"event": "Events apply to capitalised leases only."}}
+        v, errs = event_version(vs, payload.event)
+        errs = errs or await validate_version(conn, lease, v, vs)
+        if errs:
+            return {**empty, "errors": errs}
+        c = compute(segment_inputs([*ch, v]), await day_count(conn, payload.tenantId))
+    month = month_key(v.effective_date.isoformat())
+    return {
+        "errors": {},
+        "ok": c.ok,
+        "segment": c.segments[-1].to_json(),
+        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition")],
+        "draft": draft_of(v),
+    }
