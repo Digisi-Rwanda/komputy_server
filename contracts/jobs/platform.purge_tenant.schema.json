@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "platform.purge_tenant",
+  "queue": "ecl-io",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "deletedObjects": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "deletedRows": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "deletedObjects",
+      "deletedRows"
+    ]
+  }
+}
