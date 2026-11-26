@@ -1,0 +1,5 @@
+import { Injectable } from "@nestjs/common";
+
+/** nest-worker @Job / @Cron handlers for platform (owner: N4). Python jobs are NOT here: enqueue them via OutboxService. */
+@Injectable()
+export class PlatformJobs {}
