@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.alerts_data",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "asOf": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "format": "date"
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": []
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "sent": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "sent"
+    ]
+  }
+}
