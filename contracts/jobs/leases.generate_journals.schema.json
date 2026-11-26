@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.generate_journals",
+  "queue": "leases",
+  "retry": false,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "closeRunId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "closeRunId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "batchId": {
+        "type": "string"
+      },
+      "code": {
+        "type": "string"
+      },
+      "lines": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "expectedPayments": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "batchId",
+      "code",
+      "lines",
+      "expectedPayments"
+    ]
+  }
+}
