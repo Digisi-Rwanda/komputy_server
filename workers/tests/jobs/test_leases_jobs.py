@@ -1,0 +1,494 @@
+"""Lease jobs end to end against the Drizzle schema (test Postgres + MinIO).
+
+Ported from komputy_server tests/integration/test_leases_api.py. The HTTP workflow (draft CRUD, submit,
+decision, close steps, post, lock) is Nest's, so those transitions are simulated with plain SQL here and
+only the jobs are exercised.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from sqlalchemy import select, text
+from ulid import ULID
+
+from komputy_workers.contracts import JOBS
+from komputy_workers.leases.books import alerts_data, verify_books
+from komputy_workers.leases.calculate import calculate
+from komputy_workers.leases.close import STEPS, generate_journals
+from komputy_workers.leases.events import event_preview
+from komputy_workers.leases.imports import import_commit, import_validate
+from komputy_workers.leases.reports import report
+from komputy_workers.platform.purge import purge_tenant
+from komputy_workers.runtime.db import table, tenant_tx
+from komputy_workers.runtime.registry import JobContext
+from komputy_workers.runtime.storage import put_bytes
+
+pytestmark = pytest.mark.integration
+PREP, REV = "01PREPARER00000000000000AA", "01REVIEWER00000000000000AA"
+
+TERMS = {
+    "commencementDate": "2027-01-01",
+    "endDate": "2029-12-31",
+    "manualLines": [],
+    "nonLeasePerPayment": "0",
+    "separateNonLease": True,
+    "prepaidBeforeCommencement": "0",
+    "initialDirectCosts": "0",
+    "incentivesReceived": "0",
+    "restorationEstimate": "0",
+    "paymentRule": {
+        "amount": "10000",
+        "frequency": "annual",
+        "timing": "arrears",
+        "escalation": {"type": "none"},
+        "rentFreeMonths": 0,
+    },
+}
+ASSESS = {
+    "identifiedAsset": True,
+    "rightToControl": True,
+    "exemption": "none",
+    "exemptionRationale": "",
+    "options": [],
+    "purchaseOption": {"exists": False, "reasonablyCertain": None, "rationale": ""},
+    "termRationale": "Contract",
+}
+ACCOUNTS = [
+    "rou_cost",
+    "rou_accdep",
+    "lease_liability",
+    "interest_expense",
+    "depreciation_expense",
+    "cash_payable",
+    "restoration_provision",
+    "idc_clearing",
+    "incentive_receivable",
+    "modification_gain_loss",
+    "lease_expense",
+]
+
+
+def nid() -> str:
+    return str(ULID())
+
+
+async def run(fn: Any, name: str, tid: str, **payload: Any) -> dict:
+    """Validate payload and result against the generated contract, like registry.dispatch."""
+    pm, rm = JOBS[name]
+    p = pm.model_validate(payload)
+    ctx = JobContext(id=nid(), name=name, attempt=1, tenant_id=tid, run_id=None)
+    return rm.model_validate(await fn(p, ctx)).model_dump(mode="json")
+
+
+@pytest.fixture
+async def tid():
+    t = nid()
+    yield t
+    await run(purge_tenant, "platform.purge_tenant", t, tenantId=t, requestedBy=None)
+
+
+async def setup(tid: str, period: str = "2027-01") -> None:
+    async with tenant_tx(tid) as c:
+        # Notifications reference users, so the maker and checker must exist.
+        for uid, name in ((PREP, "Prep"), (REV, "Rev")):
+            await c.execute(
+                text("INSERT INTO users (id, email, name) VALUES (:i, :e, :n) ON CONFLICT (id) DO NOTHING"),
+                {"i": uid, "e": f"{name.lower()}@jobs.test", "n": name},
+            )
+        await c.execute(
+            table("lease_entities")
+            .insert()
+            .values(
+                id=nid(), tenant_id=tid, name="Zenith Bank", currency="USD", country="Rwanda", book_name="IFRS book"
+            )
+        )
+        await c.execute(table("lease_periods").insert().values(id=nid(), tenant_id=tid, key=period, reopen_log=[]))
+        pts = [{"currency": "USD", "termYears": y, "rate": r} for y, r in ((1, "0.08"), (3, "0.10"), (5, "0.11"))]
+        for kind, data in (
+            ("policies", {"dayCount": "periodic", "shortTermClasses": ["vehicles"]}),
+            ("curves", {"source": "Treasury memo", "points": pts}),
+            ("gl", {"accounts": {k: str(1000 + i) for i, k in enumerate(ACCOUNTS)}}),
+        ):
+            await c.execute(
+                table("lease_setup_versions")
+                .insert()
+                .values(
+                    id=nid(),
+                    tenant_id=tid,
+                    kind=kind,
+                    version=1,
+                    effective_from=date(2020, 1, 1),
+                    status="approved",
+                    reason="Initial setup",
+                    data=data,
+                    created_by=PREP,
+                )
+            )
+
+
+async def approve(tid: str, version_id: str, lease_id: str) -> None:
+    """Nest decide(approve): status + effective date, then the books job."""
+    async with tenant_tx(tid) as c:
+        vt = table("lease_versions")
+        v = (await c.execute(select(vt).where(vt.c.id == version_id))).first()
+        eff = date.fromisoformat(v.terms["commencementDate"]) if v.event == "initial" else v.effective_date
+        await c.execute(vt.update().where(vt.c.id == version_id).values(status="approved", effective_date=eff))
+    r = await run(
+        calculate,
+        "leases.calculate",
+        tid,
+        tenantId=tid,
+        leaseId=lease_id,
+        versionId=None,
+        mode="books",
+        requestedBy=REV,
+    )
+    assert r["rows"] > 0
+
+
+async def approved_lease(tid: str, terms: dict | None = None) -> str:
+    lid, vid, cp = nid(), nid(), nid()
+    async with tenant_tx(tid) as c:
+        ent = (await c.execute(select(table("lease_entities")))).first()
+        await c.execute(table("lease_counterparties").insert().values(id=cp, tenant_id=tid, name=f"Vision {cp}"))
+        n = (await c.execute(text("select count(*) from leases"))).scalar() + 1
+        await c.execute(
+            table("leases")
+            .insert()
+            .values(
+                id=lid,
+                tenant_id=tid,
+                code=f"L-{n:04d}",
+                name="HQ",
+                asset_class="property",
+                counterparty_id=cp,
+                entity_id=ent.id,
+                currency="USD",
+                owner_id=PREP,
+            )
+        )
+        await c.execute(
+            table("lease_versions")
+            .insert()
+            .values(
+                id=vid,
+                tenant_id=tid,
+                lease_id=lid,
+                n=1,
+                status="draft",
+                event="initial",
+                reason="New lease",
+                terms=terms or TERMS,
+                assessment=ASSESS,
+                rate={"value": "0.10", "source": "override", "reason": "Blueprint example"},
+                comments=[],
+                created_by=PREP,
+            )
+        )
+    r = await run(
+        calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP
+    )
+    assert r["errors"] == {} and r["checksOk"] and r["computation"]
+    await approve(tid, vid, lid)
+    return lid
+
+
+async def test_calculate_validation_errors(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid)
+    vid = nid()
+    async with tenant_tx(tid) as c:
+        await c.execute(
+            table("lease_versions")
+            .insert()
+            .values(
+                id=vid,
+                tenant_id=tid,
+                lease_id=lid,
+                n=2,
+                status="draft",
+                event="index",
+                reason="",
+                terms=TERMS,
+                assessment=ASSESS,
+                rate={"value": "0.10"},
+                comments=[],
+                created_by=PREP,
+            )
+        )
+    r = await run(
+        calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP
+    )
+    assert r["errors"] == {"effectiveDate": "Effective date is required.", "reason": "Describe the change."}
+
+
+async def test_events_match_golden(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid)
+    ev = {"event": "index", "effectiveDate": "2028-01-01", "newAmount": "10500", "reason": "CPI +5%"}
+    pv = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ev, requestedBy=PREP)
+    assert pv["segment"]["liabAdj"] == "867.77" and pv["ok"] and pv["draft"]["n"] == 2
+
+    fresh = await approved_lease(tid)
+    mod = {
+        "event": "modification",
+        "effectiveDate": "2028-01-01",
+        "newAmount": "5000",
+        "scopeDecrease": "0.5",
+        "reason": "Half the space",
+        "rate": {"value": "0.10", "source": "override", "reason": "same"},
+    }
+    pv = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=fresh, event=mod, requestedBy=PREP)
+    assert pv["segment"]["gainLoss"] == "388.18"
+    term = {"event": "termination", "effectiveDate": "2028-01-01", "terminationPenalty": "1000", "reason": "Exit"}
+    pv = await run(
+        event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=fresh, event=term, requestedBy=PREP
+    )
+    assert pv["segment"]["gainLoss"] == "-223.64"
+    bad = await run(
+        event_preview,
+        "leases.event_preview",
+        tid,
+        tenantId=tid,
+        leaseId=fresh,
+        event={"event": "index"},
+        requestedBy=PREP,
+    )
+    assert bad["errors"] == {"effectiveDate": "Choose the effective date."}
+
+
+async def start_event(tid: str, lid: str, ev: dict) -> None:
+    """Nest start_event: insert the previewed draft, calculate it, approve."""
+    pv = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ev, requestedBy=PREP)
+    d, vid = pv["draft"], nid()
+    async with tenant_tx(tid) as c:
+        await c.execute(
+            table("lease_versions")
+            .insert()
+            .values(
+                id=vid,
+                tenant_id=tid,
+                lease_id=lid,
+                n=d["n"],
+                status="draft",
+                event=d["event"],
+                effective_date=date.fromisoformat(d["effectiveDate"]),
+                reason=d["reason"],
+                terms=d["terms"],
+                assessment=d["assessment"],
+                rate=d["rate"],
+                comments=[],
+                created_by=PREP,
+            )
+        )
+    r = await run(
+        calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP
+    )
+    assert r["checksOk"]
+    await approve(tid, vid, lid)
+
+
+async def close_period(tid: str, key: str, lock: bool) -> dict:
+    """Nest start + cutoff/rates/events, then generate; optionally post + lock (posted balances in SQL)."""
+    cid = nid()
+    steps = [{"id": s, "status": "done" if i < 3 else "todo" if i == 3 else "locked"} for i, s in enumerate(STEPS)]
+    async with tenant_tx(tid) as c:
+        await c.execute(
+            table("lease_close_runs").insert().values(id=cid, tenant_id=tid, period=key, steps=steps, started_by=PREP)
+        )
+        await c.execute(
+            table("lease_periods").update().where(table("lease_periods").c.key == key).values(status="closing")
+        )
+    g = await run(generate_journals, "leases.generate_journals", tid, tenantId=tid, closeRunId=cid, requestedBy=PREP)
+    async with tenant_tx(tid) as c:
+        lt = table("lease_journal_lines")
+        lines = list((await c.execute(select(lt).where(lt.c.batch_id == g["batchId"]))).all())
+    assert lines and sum(ln.debit for ln in lines) == sum(ln.credit for ln in lines)
+    rec = await run(
+        report,
+        "leases.report",
+        tid,
+        tenantId=tid,
+        reportKind="reconciliation",
+        period=key,
+        leaseId=None,
+        requestedBy=PREP,
+    )
+    assert all(r["ok"] for r in rec["data"]["reconciliations"]), rec
+    if lock:
+        async with tenant_tx(tid) as c:
+            await c.execute(
+                text(
+                    "insert into lease_posted_balances (tenant_id, lease_id, account, amount)"
+                    " select tenant_id, lease_id, account, sum(debit - credit) from lease_journal_lines"
+                    " where batch_id = :b group by tenant_id, lease_id, account"
+                    " on conflict (lease_id, account) do update set amount = lease_posted_balances.amount + excluded.amount"
+                ),
+                {"b": g["batchId"]},
+            )
+            pt = table("lease_periods")
+            await c.execute(pt.update().where(pt.c.key == key).values(status="locked"))
+            nk = f"{key[:5]}{int(key[5:]) + 1:02d}"
+            await c.execute(pt.insert().values(id=nid(), tenant_id=tid, key=nk, reopen_log=[]))
+    return {"batchId": g["batchId"], "lines": lines}
+
+
+async def test_close_catch_up(tid: str) -> None:
+    await setup(tid, period="2027-01")
+    lid = await approved_lease(tid)
+    for p in ("2027-01", "2027-02"):
+        await close_period(tid, p, lock=True)
+    # back-dated CPI effective in locked Feb → catch-up lines in March
+    await start_event(
+        tid, lid, {"event": "index", "effectiveDate": "2027-02-01", "newAmount": "11000", "reason": "late CPI"}
+    )
+    mar = await close_period(tid, "2027-03", lock=False)
+    assert any(ln.catch_up for ln in mar["lines"])
+    # regenerate replaces the draft batch
+    async with tenant_tx(tid) as c:
+        crt = table("lease_close_runs")
+        cid = (await c.execute(select(crt.c.id).where(crt.c.period == "2027-03"))).scalar()
+    g2 = await run(generate_journals, "leases.generate_journals", tid, tenantId=tid, closeRunId=cid, requestedBy=PREP)
+    assert g2["batchId"] != mar["batchId"] and g2["expectedPayments"] == 0
+
+
+async def test_reports(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid)
+    pf = await run(
+        report,
+        "leases.report",
+        tid,
+        tenantId=tid,
+        reportKind="portfolio",
+        period="2027-06",
+        leaseId=None,
+        requestedBy=PREP,
+    )
+    ov = pf["data"]["overview"]
+    assert Decimal(ov["liability"]) > 0 and Decimal(ov["current"]) + Decimal(ov["nonCurrent"]) == Decimal(
+        ov["liability"]
+    )
+    sch = await run(
+        report,
+        "leases.report",
+        tid,
+        tenantId=tid,
+        reportKind="lease_schedule",
+        period=None,
+        leaseId=lid,
+        requestedBy=PREP,
+    )
+    assert sch["data"]["monthly"] and sch["data"]["annual"][0]["month"].startswith("FY")
+    for kind in ("roll_forward", "maturity", "current_split", "disclosure"):
+        r = await run(
+            report,
+            "leases.report",
+            tid,
+            tenantId=tid,
+            reportKind=kind,
+            period="2027-06",
+            leaseId=None,
+            requestedBy=PREP,
+        )
+        assert r["fileId"]
+
+
+async def test_import_mixed_rows(tid: str) -> None:
+    await setup(tid)
+    hdr = "lease_ref,name,asset_class,lessor,location,currency,commencement_date,end_date,payment_amount,frequency,timing,rent_free_months,escalation_pct,escalation_every_months,discount_rate_pct,initial_direct_costs,incentives,restoration_estimate,exemption"
+    rows = [
+        "IMP-1,Branch A,property,Vision City Estates,Kigali,USD,2027-01-01,2031-12-31,4500,monthly,advance,2,5,12,,0,0,0,none",
+        "IMP-2,Fleet B,vehicles,Rwanda Motor Leasing,Kigali,USD,2027-02-01,2030-01-31,1850,monthly,arrears,0,,,0.145,0,0,0,none",
+        "IMP-3,Bad dates,property,Akagera,Kigali,USD,45658,2030-01-31,1000,monthly,arrears,0,,,,0,0,0,none",
+        "IMP-4,Wrong currency,property,Akagera,Kigali,EUR,2027-01-01,2030-01-31,1000,monthly,arrears,0,,,,0,0,0,none",
+        "IMP-6,Negative,equipment,Equip Ltd,Kigali,USD,2027-01-01,2028-12-31,-50,monthly,arrears,0,,,,0,0,0,none",
+    ]
+    raw = ("\n".join([hdr, *rows]) + "\n").encode()
+    fid, bid, key = nid(), nid(), f"t/{tid}/lease-import/{nid()}/leases.csv"
+    await put_bytes(key, raw, "text/csv")
+    bt = table("lease_import_batches")
+    async with tenant_tx(tid) as c:
+        await c.execute(
+            table("files").insert().values(id=fid, tenant_id=tid, purpose="lease-import", key=key, status="uploaded")
+        )
+        await c.execute(
+            bt.insert().values(
+                id=bid,
+                tenant_id=tid,
+                code="IMP-0001",
+                file_name="leases.csv",
+                sha256=hashlib.sha256(raw).hexdigest(),
+                size=len(raw),
+                status="parsing",
+                headers=[],
+                mapping={},
+                template_version="LL-LEASES-1.0",
+                created_by=PREP,
+            )
+        )
+    p = await run(
+        import_validate,
+        "leases.import_validate",
+        tid,
+        tenantId=tid,
+        batchId=bid,
+        stage="parse",
+        fileId=fid,
+        requestedBy=PREP,
+    )
+    assert p["rows"] == 5
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(bt).where(bt.c.id == bid))).first()
+        assert b.status == "mapping" and b.mapping["lease_ref"] == "lease_ref"
+        await c.execute(bt.update().where(bt.c.id == bid).values(status="validating"))
+    v = await run(
+        import_validate,
+        "leases.import_validate",
+        tid,
+        tenantId=tid,
+        batchId=bid,
+        stage="validate",
+        fileId=None,
+        requestedBy=PREP,
+    )
+    assert v["errors"] >= 3 and v["warnings"] >= 1
+    rt = table("lease_import_rows")
+    async with tenant_tx(tid) as c:
+        issues = [i for r in (await c.execute(select(rt.c.issues).where(rt.c.batch_id == bid))).scalars() for i in r]
+        msgs = " ".join(i["message"] for i in issues)
+        for s in ("Excel date number", "Only USD", "isn't a positive amount", "looks like a decimal"):
+            assert s in msgs, s
+        await c.execute(bt.update().where(bt.c.id == bid).values(status="committing", committed_by=REV))
+    r = await run(import_commit, "leases.import_commit", tid, tenantId=tid, batchId=bid, requestedBy=REV)
+    assert r == {"created": 2, "updated": 0, "failed": 0, "skipped": 3}
+    async with tenant_tx(tid) as c:
+        assert (await c.execute(select(bt.c.status).where(bt.c.id == bid))).scalar() == "committed"
+        vt = table("lease_versions")
+        assert all((await c.execute(select(vt.c.calc_checks_ok).where(vt.c.tenant_id == tid))).scalars())
+
+
+async def test_scheduled_jobs(tid: str) -> None:
+    await setup(tid, period="2026-01")
+    lid = await approved_lease(tid)
+    # lease ends 2029-12-31 → expiry alert; open Jan 2026 period has ended → close alert
+    assert (await run(alerts_data, "leases.alerts_data", "", asOf="2029-12-01"))["sent"] >= 2
+    assert (await run(alerts_data, "leases.alerts_data", "", asOf="2029-12-02"))["sent"] == 0  # deduped
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        await c.execute(
+            table("lease_books")
+            .update()
+            .where(table("lease_books").c.lease_id == lid)
+            .values(chain_checksum="tampered")
+        )
+    assert (await run(verify_books, "leases.verify_books", ""))["flagged"] == 1
+    async with tenant_tx(tid) as c:
+        assert (
+            await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))
+        ).scalar()
