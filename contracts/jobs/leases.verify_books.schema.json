@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.verify_books",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": []
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "checked": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "flagged": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "checked",
+      "flagged"
+    ]
+  }
+}
