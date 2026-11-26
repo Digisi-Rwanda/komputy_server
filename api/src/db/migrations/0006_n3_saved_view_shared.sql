@@ -1,0 +1,1 @@
+ALTER TABLE "lease_saved_views" ADD COLUMN "shared" boolean DEFAULT false NOT NULL;
