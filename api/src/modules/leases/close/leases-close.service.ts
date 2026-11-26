@@ -1,0 +1,333 @@
+import { createHash } from "node:crypto";
+import { Injectable } from "@nestjs/common";
+import { and, asc, eq, isNull, lt, ne, sql } from "drizzle-orm";
+import { AuditService } from "@/core/db/audit";
+import type { Tx } from "@/core/db/db";
+import { newId } from "@/core/db/ids";
+import { OutboxService } from "@/core/db/outbox";
+import { tenantScoped } from "@/core/db/tenant";
+import { TxService } from "@/core/db/tx";
+import type { SessionUser } from "@/core/http/context";
+import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseVersions } from "@/db/schema";
+import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, nextMonthKey, STEPS, type Step } from "@/domain/leases";
+import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
+
+type CloseRow = typeof leaseCloseRuns.$inferSelect;
+const pl = (n: number, one: string, many: string) => (n > 1 ? many : one);
+
+/** Same bytes as Python json.dumps([[lease_id, chain_checksum], ...]) so the worker's batch checksum compares equal. */
+export async function sourceChecksum(tx: Tx, t: string) {
+  const bs = await tenantScoped(tx, leaseBooks, t).select().orderBy(asc(leaseBooks.leaseId));
+  return createHash("sha256").update(`[${bs.map((b) => `[${JSON.stringify(b.leaseId)}, ${JSON.stringify(b.chainChecksum)}]`).join(", ")}]`).digest("hex");
+}
+
+@Injectable()
+export class LeasesCloseService {
+  constructor(private readonly tx: TxService, private readonly outbox: OutboxService, private readonly audit: AuditService) {}
+
+  private async period(tx: Tx, t: string, key: string, lock = false) {
+    const q = tenantScoped(tx, leasePeriods, t).select(eq(leasePeriods.key, key));
+    const [p] = lock ? await q.for("update") : await q;
+    if (!p) throw leaseNotFound("Period not open.");
+    return p;
+  }
+  private async close(tx: Tx, t: string, key: string) {
+    const [c] = await tenantScoped(tx, leaseCloseRuns, t).select(eq(leaseCloseRuns.period, key));
+    return c ?? null;
+  }
+  private async batch(tx: Tx, t: string, id: string | null) {
+    if (!id) return null;
+    const [b] = await tenantScoped(tx, leaseJournalBatches, t).select(eq(leaseJournalBatches.id, id));
+    return b ?? null;
+  }
+  private setSteps = (tx: Tx, t: string, c: CloseRow, steps: Step[]) => tenantScoped(tx, leaseCloseRuns, t).update({ steps }, eq(leaseCloseRuns.id, c.id));
+
+  periods(u: SessionUser) {
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const ps = await tenantScoped(tx, leasePeriods, t).select().orderBy(asc(leasePeriods.key));
+      const cs = await tenantScoped(tx, leaseCloseRuns, t).select();
+      const bs = new Map((await tenantScoped(tx, leaseJournalBatches, t).select()).map((b) => [b.id, b.code]));
+      return ps.map((p) => {
+        const c = cs.find((x) => x.period === p.key);
+        return { key: p.key, status: p.status, lockedBy: p.lockedBy, lockedAt: iso(p.lockedAt), reopenLog: p.reopenLog, closeStarted: !!c, batchCode: c?.batchId ? (bs.get(c.batchId) ?? null) : null };
+      });
+    });
+  }
+
+  /** Close page: steps, payments, issues per open step, reconciliations (close.py issues endpoint + ser_close). */
+  get(u: SessionUser, key: string) {
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const p = await this.period(tx, t, key);
+      const c = await this.close(tx, t, key);
+      const b = await this.batch(tx, t, c?.batchId ?? null);
+      const pays = c ? await rows<Record<string, string | null>>(tx, sql`
+        select p.id, p.date::text as date, p.vendor, p.amount::text as amount, p.reference, p.lease_id, l.code as lease_code, p.expected::text as expected, p.match, p.resolution, p.resolution_note, p.resolved_by
+        from ${leaseActualPayments} p left join ${leases} l on l.id = p.lease_id where p.close_id = ${c.id} and p.tenant_id = ${t} order by p.date`) : [];
+      const steps = (c?.steps as Step[]) ?? initialSteps();
+      const issues: Record<string, { errors: string[]; warnings: string[] }> = {};
+      if (c) for (const s of steps) issues[s.id] = s.status === "locked" ? { errors: [], warnings: [] } : await this.stepIssues(tx, t, c, s.id);
+      return {
+        period: key, periodStatus: p.status, started: !!c, startedBy: c?.startedBy ?? null, startedAt: iso(c?.startedAt), steps, batchId: b?.id ?? null, batchCode: b?.code ?? null, batchStatus: b?.status ?? null,
+        payments: pays.map((x) => ({ id: x.id!, date: x.date!, vendor: x.vendor!, amount: x.amount!, reference: x.reference!, leaseId: x.lease_id, leaseCode: x.lease_code, expected: x.expected, match: x.match!, resolution: x.resolution, resolutionNote: x.resolution_note, resolvedBy: x.resolved_by })),
+        issues, reconciliations: c ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
+      };
+    });
+  }
+
+  start(u: SessionUser, key: string) {
+    need.prepare(u);
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const p = await this.period(tx, t, key, true);
+      if (p.status === "locked") throw leaseInvalid("This period is locked.");
+      if (await this.close(tx, t, key)) return { ok: true as const };
+      const [prev] = await tenantScoped(tx, leasePeriods, t).select(and(lt(leasePeriods.key, key), ne(leasePeriods.status, "locked"))).limit(1);
+      if (prev) throw leaseInvalid("Close the previous period first.");
+      await tenantScoped(tx, leasePeriods, t).update({ status: "closing" }, eq(leasePeriods.id, p.id));
+      await tenantScoped(tx, leaseCloseRuns, t).insert({ id: newId(), period: key, startedBy: u.id, steps: initialSteps() });
+      await audit(tx, this.audit, "close.start", "leases.close", key);
+      return { ok: true as const };
+    });
+  }
+
+  private async stepIssues(tx: Tx, t: string, c: CloseRow, sid: string) {
+    const errors: string[] = [], warnings: string[] = [];
+    const end = monthEnd(c.period);
+    const pendingVs = () => tenantScoped(tx, leaseVersions, t).select(sql`${leaseVersions.status} in ('draft', 'returned', 'in_review')`);
+    if (sid === "cutoff") {
+      const n = (await pendingVs()).filter((v) => v.event === "initial" && (String((v.terms as Record<string, string>).commencementDate || "") || "9999") <= end).length;
+      if (n) warnings.push(`${n} ${pl(n, "lease", "leases")} commencing by ${end} ${pl(n, "is", "are")} not approved and won't be included.`);
+    } else if (sid === "rates") {
+      if (!inForceOn(await setupVersions(tx, t, "policies"), end)) errors.push("No approved accounting policy is in force.");
+      if (!inForceOn(await setupVersions(tx, t, "curves"), end)) errors.push("No approved discount rate curve is in force.");
+    } else if (sid === "events") {
+      const n = (await pendingVs()).filter((v) => v.event !== "initial" && v.effectiveDate && String(v.effectiveDate) <= end).length;
+      if (n) warnings.push(`${n} ${pl(n, "change", "changes")} effective this period ${pl(n, "is", "are")} still pending and will post as catch ups next period.`);
+    } else if (sid === "generate") {
+      const b = await this.batch(tx, t, c.batchId);
+      if (!b) errors.push("Generate the journal batch.");
+      else if (b.status === "draft" && b.sourceChecksum !== (await sourceChecksum(tx, t))) errors.push("Leases changed after the batch was generated. Regenerate it.");
+    } else if (sid === "matching") {
+      const n = (await tenantScoped(tx, leaseActualPayments, t).select(and(eq(leaseActualPayments.closeId, c.id), ne(leaseActualPayments.match, "matched"), isNull(leaseActualPayments.resolution)))).length;
+      if (n) errors.push(`${n} ${pl(n, "payment", "payments")} still need${n > 1 ? "" : "s"} a resolution.`);
+    } else if (sid === "reconcile") {
+      for (const r of await this.reconciliations(tx, t, c)) if (!r.ok) errors.push(`${r.label} doesn't reconcile (difference ${r.diff}).`);
+      const gl = inForceOn(await setupVersions(tx, t, "gl"), end);
+      const unmapped = Object.values(((gl?.data as { accounts?: Record<string, string> })?.accounts) ?? {}).filter((v) => !v).length;
+      if (!gl) errors.push("No approved GL mapping is in force.");
+      else if (unmapped) errors.push(`${unmapped} GL account${unmapped > 1 ? "s are" : " is"} not mapped.`);
+    } else if (sid === "post") {
+      const b = await this.batch(tx, t, c.batchId);
+      if (!b || b.status !== "posted") errors.push("Post the batch and record the ERP reference.");
+    }
+    return { errors, warnings };
+  }
+
+  /** Subledger vs GL (posted balances + this batch). All sums in Postgres numeric (close.reconciliations). */
+  private async reconciliations(tx: Tx, t: string, c: CloseRow) {
+    const end = monthEnd(c.period), bid = c.batchId ?? "";
+    const [r] = await rows<{ lb: string; lg: string; ld: string; lok: boolean; rb: string; rg: string; rd: string; rok: boolean; dr: string; cr: string; bd: string; bok: boolean }>(tx, sql`
+      with books as (
+        select coalesce(sum((x.r->>'liabClosing')::numeric), 0) as lb, coalesce(sum((x.r->>'rouClosing')::numeric), 0) as rb
+        from ${leaseBooks} b cross join lateral (select e.r from jsonb_array_elements(b.rows) with ordinality e(r, i) where e.r->>'periodEnd' <= ${end} order by e.i desc limit 1) x
+        where b.tenant_id = ${t}),
+      posted as (
+        select coalesce(sum(amount) filter (where account = 'lease_liability'), 0) as pl, coalesce(sum(amount) filter (where account in ('rou_cost', 'rou_accdep')), 0) as pr
+        from ${leasePostedBalances} where tenant_id = ${t}),
+      lines as (
+        select coalesce(sum(debit - credit) filter (where account = 'lease_liability'), 0) as ll, coalesce(sum(debit - credit) filter (where account in ('rou_cost', 'rou_accdep')), 0) as lr,
+               coalesce(sum(debit), 0) as dr, coalesce(sum(credit), 0) as cr
+        from ${leaseJournalLines} where batch_id = ${bid} and tenant_id = ${t}),
+      v as (select lb, -(pl + ll) as lg, rb, pr + lr as rg, dr, cr from books, posted, lines)
+      select lb::numeric(20,2)::text as lb, lg::numeric(20,2)::text as lg, (lb - lg)::numeric(20,2)::text as ld, abs(lb - lg) < 0.01 as lok,
+             rb::numeric(20,2)::text as rb, rg::numeric(20,2)::text as rg, (rb - rg)::numeric(20,2)::text as rd, abs(rb - rg) < 0.01 as rok,
+             dr::numeric(20,2)::text as dr, cr::numeric(20,2)::text as cr, (dr - cr)::numeric(20,2)::text as bd, (${bid} <> '' and dr = cr) as bok
+      from v`);
+    return [
+      { id: "liab", label: "Lease liability: subledger vs GL", books: r.lb, gl: r.lg, ok: r.lok, diff: r.ld },
+      { id: "rou", label: "ROU asset (net): subledger vs GL", books: r.rb, gl: r.rg, ok: r.rok, diff: r.rd },
+      { id: "bal", label: "Batch debits = credits", books: r.dr, gl: r.cr, ok: r.bok, diff: r.bd },
+    ];
+  }
+
+  completeStep(u: SessionUser, key: string, sid: string, note: string, acceptWarning: boolean) {
+    need.prepare(u);
+    if (!(STEPS as readonly string[]).includes(sid) || sid === "generate" || sid === "post") throw leaseInvalid("Use the dedicated action for this step.");
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      await this.period(tx, t, key, true);
+      const c = await this.close(tx, t, key);
+      if (!c) throw leaseInvalid("Start the close first.");
+      const steps = c.steps as Step[];
+      if (steps.find((s) => s.id === sid)?.status === "locked") throw leaseInvalid("Finish the previous step first.");
+      const is = await this.stepIssues(tx, t, c, sid);
+      if (is.errors.length) throw leaseInvalid(is.errors[0]);
+      if (is.warnings.length && !acceptWarning) throw leaseInvalid(is.warnings[0]);
+      if (is.warnings.length && !note.trim()) throw leaseInvalid("Give a reason for accepting the warning.", "note");
+      if (sid === "approve") {
+        need.review(u);
+        const b = await this.batch(tx, t, c.batchId);
+        if (!b) throw leaseInvalid("Generate the journal batch first.");
+        if (b.createdBy === u.id) throw leaseForbidden("You generated this batch, so someone else must approve it.");
+        await tenantScoped(tx, leaseJournalBatches, t).update({ status: "approved", approvedBy: u.id, approvedAt: new Date() }, eq(leaseJournalBatches.id, b.id));
+      }
+      await this.setSteps(tx, t, c, completeStepState(steps, sid, u.id, new Date().toISOString(), note, is.warnings.length > 0));
+      await audit(tx, this.audit, `close.${sid}`, "leases.close", key, undefined, note || undefined);
+      return { ok: true as const };
+    });
+  }
+
+  /** Preconditions here; leases.generate_journals (Python) replaces the draft batch, writes lines + expected payments and advances the steps. */
+  generate(u: SessionUser, key: string) {
+    need.prepare(u);
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      await this.period(tx, t, key, true);
+      const c = await this.close(tx, t, key);
+      if (!c) throw leaseInvalid("Start the close first.");
+      if ((c.steps as Step[]).find((s) => s.id === "generate")?.status === "locked") throw leaseInvalid("Finish the earlier steps first.");
+      const old = await this.batch(tx, t, c.batchId);
+      if (old && old.status !== "draft") throw leaseInvalid("The batch is already approved. Reopen it to regenerate.");
+      await this.outbox.add(tx, { type: "leases.generate_journals", payload: { tenantId: t, closeRunId: c.id, requestedBy: u.id } });
+      await audit(tx, this.audit, "close.generate", "leases.close", key);
+      return { queued: true as const };
+    });
+  }
+
+  /** AP/bank lines (date, vendor, amount, reference): auto-match vendor ±10 days; amount compare in Postgres. Re-uploads are idempotent by reference. */
+  uploadPayments(u: SessionUser, key: string, csv: string) {
+    need.prepare(u);
+    const t = tid(u);
+    const all = parseCsv(csv);
+    const head = (all[0] ?? []).map((h) => h.trim().toLowerCase());
+    for (const col of ["date", "vendor", "amount", "reference"]) if (!head.includes(col)) throw leaseInvalid(`The payments file needs a '${col}' column.`);
+    const recs = all.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? "").trim()])));
+    return this.tx.run(async (tx) => {
+      const c = await this.close(tx, t, key);
+      if (!c) throw leaseInvalid("Start the close first.");
+      const seen = new Set((await tenantScoped(tx, leaseActualPayments, t).select(eq(leaseActualPayments.closeId, c.id))).map((p) => p.reference));
+      let matched = 0, added = 0;
+      for (const r of recs) {
+        const ref = r.reference;
+        if (!ref || seen.has(ref)) continue;
+        if (!isIsoDate(r.date)) throw leaseInvalid(`Payment ${ref}: date must be YYYY-MM-DD.`);
+        const amt = r.amount.replace(/,/g, "").trim() || "0";
+        if (!/^-?\d+(\.\d+)?$/.test(amt)) throw leaseInvalid(`Payment ${ref}: “${r.amount}” isn't a number.`);
+        const hit = await rows<{ id: string }>(tx, sql`
+          update ${leaseActualPayments} set amount = ${amt}::numeric, reference = ${ref}, date = ${r.date}::date,
+            match = case when abs(${amt}::numeric - coalesce(expected, 0)) < 0.01 then 'matched' else 'different' end
+          where id = (select id from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t} and match = 'late'
+                      and lower(vendor) = lower(${r.vendor}) and abs(date - ${r.date}::date) <= 10 order by date limit 1)
+          returning id`);
+        if (hit.length) matched++;
+        else {
+          await tenantScoped(tx, leaseActualPayments, t).insert({ id: newId(), closeId: c.id, date: r.date, vendor: r.vendor, amount: amt, reference: ref, match: "unmatched" });
+          added++;
+        }
+        seen.add(ref);
+      }
+      await audit(tx, this.audit, "close.payments", "leases.close", key, { matched, unmatched: added });
+      return { matched, unmatched: added };
+    });
+  }
+
+  /** No AP feed: every still-open scheduled payment was paid as scheduled. */
+  confirmScheduled(u: SessionUser, key: string, note: string) {
+    need.prepare(u);
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const c = await this.close(tx, t, key);
+      if (!c) throw leaseInvalid("Start the close first.");
+      const done = await rows<{ id: string }>(tx, sql`
+        update ${leaseActualPayments} set amount = coalesce(expected, amount), match = 'matched', resolution_note = ${note || "Confirmed paid as scheduled"}, resolved_by = ${u.id}
+        where close_id = ${c.id} and tenant_id = ${t} and match = 'late' and resolution is null returning id`);
+      await audit(tx, this.audit, "close.confirm_scheduled", "leases.close", key, { payments: done.length });
+      return { confirmed: done.length };
+    });
+  }
+
+  resolvePayment(u: SessionUser, key: string, pid: string, resolution: string, note: string) {
+    need.prepare(u);
+    const t = tid(u);
+    if (!note.trim() && resolution !== "accepted") throw leaseInvalid("Add a short note.", "note");
+    return this.tx.run(async (tx) => {
+      const c = await this.close(tx, t, key);
+      const [p] = c ? await tenantScoped(tx, leaseActualPayments, t).select(and(eq(leaseActualPayments.closeId, c.id), eq(leaseActualPayments.id, pid))) : [];
+      if (!p) throw leaseNotFound("Payment not found.");
+      await tenantScoped(tx, leaseActualPayments, t).update({ resolution, resolutionNote: note, resolvedBy: u.id }, eq(leaseActualPayments.id, p.id));
+      await audit(tx, this.audit, "close.payment", "leases.close", key, { reference: p.reference, resolution }, note || undefined);
+      return { ok: true as const };
+    });
+  }
+
+  /** Add (+1) or remove (-1) a batch's signed amounts to posted balances, in SQL. */
+  private applyLines(tx: Tx, t: string, batchId: string, sign: 1 | -1) {
+    const signed = sign === 1 ? sql`sum(debit - credit)` : sql`sum(credit - debit)`;
+    return tx.execute(sql`
+      insert into ${leasePostedBalances} (tenant_id, lease_id, account, amount)
+      select tenant_id, lease_id, account, ${signed} from ${leaseJournalLines} where batch_id = ${batchId} and tenant_id = ${t} group by tenant_id, lease_id, account
+      on conflict (lease_id, account) do update set amount = ${leasePostedBalances.amount} + excluded.amount`);
+  }
+
+  lock(u: SessionUser, key: string, confirm: string) {
+    need.post(u);
+    if (confirm !== key) throw leaseInvalid(`Type ${key} to confirm the lock.`, "confirm");
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const p = await this.period(tx, t, key, true);
+      const c = await this.close(tx, t, key);
+      if (!c) throw leaseInvalid("Start the close first.");
+      if (!allStepsDoneExceptPost(c.steps as Step[])) throw leaseInvalid("Finish every close step first.");
+      const b = await this.batch(tx, t, c.batchId);
+      if (!b || b.status !== "posted") throw leaseInvalid("Post the batch first.");
+      await this.applyLines(tx, t, b.id, 1);
+      const at = new Date();
+      await this.setSteps(tx, t, c, (c.steps as Step[]).map((s) => (s.id === "post" ? { ...s, status: "done", doneBy: u.id, doneAt: at.toISOString() } : s)));
+      await tenantScoped(tx, leasePeriods, t).update({ status: "locked", lockedBy: u.id, lockedAt: at }, eq(leasePeriods.id, p.id));
+      const nk = nextMonthKey(key);
+      const [next] = await tenantScoped(tx, leasePeriods, t).select(eq(leasePeriods.key, nk));
+      if (!next) await tenantScoped(tx, leasePeriods, t).insert({ id: newId(), key: nk, status: "open", reopenLog: [] });
+      await notify(tx, this.outbox, t, "*", `${key} is locked`, "Changes dated in this period now post as catch ups.", "/leases/close", "close");
+      await audit(tx, this.audit, "period.lock", "leases.period", key);
+      return { ok: true as const };
+    });
+  }
+
+  reopen(u: SessionUser, key: string, reason: string) {
+    need.admin(u);
+    if (!reason.trim()) throw leaseInvalid("A reason is required to reopen a period.", "reason");
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const p = await this.period(tx, t, key, true);
+      if (p.status !== "locked") throw leaseInvalid("Only locked periods can be reopened.");
+      const [last] = await tenantScoped(tx, leasePeriods, t).select(eq(leasePeriods.status, "locked")).orderBy(sql`${leasePeriods.key} desc`).limit(1);
+      if (last?.key !== key) throw leaseInvalid("Only the most recently locked period can be reopened.");
+      const nk = nextMonthKey(key);
+      if (await this.close(tx, t, nk)) throw leaseInvalid(`${nk} close has started. Cancel it first.`);
+      const c = await this.close(tx, t, key);
+      const b = await this.batch(tx, t, c?.batchId ?? null);
+      if (b) {
+        await this.applyLines(tx, t, b.id, -1);
+        const e = (await entityOf(tx, t, true))!;
+        const seq = e.batchSeq + 1, rid = newId(), at = new Date();
+        await tenantScoped(tx, leaseEntities, t).update({ batchSeq: seq }, eq(leaseEntities.id, e.id));
+        await tenantScoped(tx, leaseJournalBatches, t).insert({
+          id: rid, code: `JB-${key.replace("-", "")}-R${seq}`, period: key, type: "reversal", status: "posted", idempotencyKey: `${b.idempotencyKey}:rev:${seq}`,
+          createdBy: u.id, postedAt: at, postedBy: u.id, erpRef: `REV-${b.erpRef ?? b.code}-${seq}`, reversalOf: b.id,
+        });
+        await tx.execute(sql`
+          insert into ${leaseJournalLines} (tenant_id, batch_id, lease_id, account, kind, debit, credit, catch_up)
+          select tenant_id, ${rid}, lease_id, account, kind, credit, debit, catch_up from ${leaseJournalLines} where batch_id = ${b.id} and tenant_id = ${t} order by id`);
+        await tenantScoped(tx, leaseJournalBatches, t).update({ status: "reversed", reversedBy: u.id }, eq(leaseJournalBatches.id, b.id));
+      }
+      if (c) await tenantScoped(tx, leaseCloseRuns, t).delete(eq(leaseCloseRuns.id, c.id));
+      await tenantScoped(tx, leasePeriods, t).delete(and(eq(leasePeriods.key, nk), eq(leasePeriods.status, "open")));
+      await tenantScoped(tx, leasePeriods, t).update({ status: "open", lockedBy: null, lockedAt: null, reopenLog: [...((p.reopenLog as unknown[]) ?? []), { by: u.id, at: new Date().toISOString(), reason }] }, eq(leasePeriods.id, p.id));
+      await notify(tx, this.outbox, t, "*", `${key} was reopened`, reason, "/leases/close", "close");
+      await audit(tx, this.audit, "period.reopen", "leases.period", key, undefined, reason);
+      return { ok: true as const };
+    });
+  }
+}
