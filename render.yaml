@@ -1,0 +1,213 @@
+# Komputy on Render: one project, production environment, Frankfurt.
+# Browser -> komputy-frontend (/api rewrite over the private network) -> komputy-backend.
+# komputy-jobs relays the outbox and runs crons; three Python workers run the IFRS 9 and IFRS 16 engines.
+# Secrets are `sync: false` (set once in the dashboard or with the Render MCP, never in git).
+previews:
+  generation: off
+
+envVarGroups:
+  - name: komputy-shared
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENV
+        value: production
+      - key: BULLMQ_PREFIX
+        value: komputy
+      - key: APP_URL
+        value: https://komputy-frontend.onrender.com
+      - key: WEB_ORIGIN
+        value: https://komputy-frontend.onrender.com
+      - key: MAIL_FROM
+        value: Komputy <no-reply@komputy.com>
+      - key: S3_REGION
+        value: auto
+      - key: S3_BUCKET
+        value: komputy-prod
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_PUBLIC_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: APP_SECRET
+        sync: false
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: LOG_LEVEL
+        value: info
+
+projects:
+  - name: Komputy
+    environments:
+      - name: production
+        services:
+          - type: web
+            name: komputy-frontend
+            runtime: node
+            repo: https://github.com/Digisi-Rwanda/komputy_web
+            branch: main
+            region: frankfurt
+            plan: starter
+            buildCommand: npm ci --include=dev && npm run build
+            startCommand: npm start
+            healthCheckPath: /healthz
+            autoDeployTrigger: checksPass
+            envVars:
+              - key: NODE_VERSION
+                value: "22"
+              - key: NEXT_TELEMETRY_DISABLED
+                value: "1"
+              - key: API_URL
+                fromService:
+                  type: web
+                  name: komputy-backend
+                  property: hostport
+
+          - type: web
+            name: komputy-backend
+            runtime: node
+            repo: https://github.com/Digisi-Rwanda/komputy_server
+            branch: main
+            rootDir: api
+            region: frankfurt
+            plan: standard
+            numInstances: 2
+            buildCommand: npm ci --include=dev && npm run build
+            preDeployCommand: node dist/migrate.js
+            startCommand: node dist/main.js
+            healthCheckPath: /health
+            autoDeployTrigger: checksPass
+            buildFilter:
+              paths: ["api/**", "contracts/**"]
+            envVars:
+              - key: NODE_VERSION
+                value: "22"
+              - fromGroup: komputy-shared
+              - key: DB_POOL_MAX
+                value: "10"
+              - key: DATABASE_URL
+                fromDatabase: { name: komputy-db, property: connectionString }
+              - key: REDIS_URL
+                fromService: { type: keyvalue, name: komputy-redis, property: connectionString }
+
+          - type: worker
+            name: komputy-jobs
+            runtime: node
+            repo: https://github.com/Digisi-Rwanda/komputy_server
+            branch: main
+            rootDir: api
+            region: frankfurt
+            plan: starter
+            buildCommand: npm ci --include=dev && npm run build
+            startCommand: node dist/worker.js
+            maxShutdownDelaySeconds: 120
+            autoDeployTrigger: checksPass
+            buildFilter:
+              paths: ["api/**", "contracts/**"]
+            envVars:
+              - key: NODE_VERSION
+                value: "22"
+              - fromGroup: komputy-shared
+              - key: DB_POOL_MAX
+                value: "10"
+              - key: DATABASE_URL
+                fromDatabase: { name: komputy-db, property: connectionString }
+              - key: REDIS_URL
+                fromService: { type: keyvalue, name: komputy-redis, property: connectionString }
+
+          - type: worker
+            name: komputy-ecl-files
+            runtime: python
+            repo: https://github.com/Digisi-Rwanda/komputy_server
+            branch: main
+            rootDir: workers
+            region: frankfurt
+            plan: standard
+            buildCommand: pip install uv && uv sync --frozen --no-dev
+            startCommand: .venv/bin/komputy-worker --name py-ecl-io --queues ecl-io --concurrency 4
+            maxShutdownDelaySeconds: 300
+            autoDeployTrigger: checksPass
+            buildFilter:
+              paths: ["workers/**", "contracts/**"]
+            envVars:
+              - key: PYTHON_VERSION
+                value: "3.12.8"
+              - fromGroup: komputy-shared
+              - key: DB_POOL_MAX
+                value: "5"
+              - key: DATABASE_URL
+                fromDatabase: { name: komputy-db, property: connectionString }
+              - key: REDIS_URL
+                fromService: { type: keyvalue, name: komputy-redis, property: connectionString }
+
+          - type: worker
+            name: komputy-ecl-calculator
+            runtime: python
+            repo: https://github.com/Digisi-Rwanda/komputy_server
+            branch: main
+            rootDir: workers
+            region: frankfurt
+            plan: pro
+            buildCommand: pip install uv && uv sync --frozen --no-dev
+            startCommand: .venv/bin/komputy-worker --name py-ecl-calc --queues ecl-calc --concurrency 1
+            maxShutdownDelaySeconds: 300
+            autoDeployTrigger: checksPass
+            buildFilter:
+              paths: ["workers/**", "contracts/**"]
+            envVars:
+              - key: PYTHON_VERSION
+                value: "3.12.8"
+              - fromGroup: komputy-shared
+              - key: DB_POOL_MAX
+                value: "5"
+              - key: DATABASE_URL
+                fromDatabase: { name: komputy-db, property: connectionString }
+              - key: REDIS_URL
+                fromService: { type: keyvalue, name: komputy-redis, property: connectionString }
+
+          - type: worker
+            name: komputy-leases-engine
+            runtime: python
+            repo: https://github.com/Digisi-Rwanda/komputy_server
+            branch: main
+            rootDir: workers
+            region: frankfurt
+            plan: standard
+            buildCommand: pip install uv && uv sync --frozen --no-dev
+            startCommand: .venv/bin/komputy-worker --name py-leases --queues leases --concurrency 4
+            maxShutdownDelaySeconds: 300
+            autoDeployTrigger: checksPass
+            buildFilter:
+              paths: ["workers/**", "contracts/**"]
+            envVars:
+              - key: PYTHON_VERSION
+                value: "3.12.8"
+              - fromGroup: komputy-shared
+              - key: DB_POOL_MAX
+                value: "5"
+              - key: DATABASE_URL
+                fromDatabase: { name: komputy-db, property: connectionString }
+              - key: REDIS_URL
+                fromService: { type: keyvalue, name: komputy-redis, property: connectionString }
+
+          - type: keyvalue
+            name: komputy-redis
+            region: frankfurt
+            plan: starter
+            maxmemoryPolicy: noeviction
+            ipAllowList: []
+
+        databases:
+          - name: komputy-db
+            databaseName: komputy
+            user: komputy
+            region: frankfurt
+            plan: basic-1gb
+            diskSizeGB: 10
+            postgresMajorVersion: "17"
+            ipAllowList: []
