@@ -211,4 +211,6 @@ projects:
             plan: basic-1gb
             diskSizeGB: 10
             postgresMajorVersion: "17"
-            ipAllowList: []
+            ipAllowList: # temporary: one-off legacy data copy, removed right after
+              - source: 102.22.142.51/32
+                description: legacy data copy
