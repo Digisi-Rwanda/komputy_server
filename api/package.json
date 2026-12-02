@@ -7,8 +7,8 @@
   "description": "Komputy backend: NestJS HTTP API (src/main.ts) and nest-worker (src/worker.ts).",
   "scripts": {
     "build": "tsup",
-    "dev": "tsup --watch --onSuccess \"node --enable-source-maps dist/main.js\"",
-    "dev:worker": "tsup --watch --onSuccess \"node --enable-source-maps dist/worker.js\"",
+    "dev": "tsup --watch --ignore-watch dist-worker --onSuccess \"node --enable-source-maps dist/main.js\"",
+    "dev:worker": "tsup --watch --ignore-watch dist --out-dir dist-worker --onSuccess \"node --enable-source-maps dist-worker/worker.js\"",
     "start": "node dist/main.js",
     "start:worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",

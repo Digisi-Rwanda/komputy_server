@@ -28,7 +28,7 @@ reset:
 # .env from .env.example on first run; fills JWT keys when JWT_PRIVATE_KEY is empty.
 env:
 	@test -f .env || cp .env.example .env
-	@grep -q '^JWT_PRIVATE_KEY=.' .env || { sed -i '/^JWT_P[A-Z]*_KEY=/d' .env; $(MAKE) -s keys >> .env; echo "generated JWT keys into .env"; }
+	@grep -q '^JWT_PRIVATE_KEY="-' .env || { sed -i '/^JWT_P[A-Z]*_KEY=/d' .env; $(MAKE) -s keys >> .env; echo "generated JWT keys into .env"; }
 
 migrate:
 	cd api && npm run db:migrate
@@ -52,4 +52,4 @@ golden:
 	cd workers && uv run pytest tests/golden -m golden
 
 keys:
-	@node -e 'const {generateKeyPairSync}=require("crypto");const k=generateKeyPairSync("ed25519");const e=s=>s.replace(/\n/g,"\\n");console.log("JWT_PRIVATE_KEY="+e(k.privateKey.export({type:"pkcs8",format:"pem"})));console.log("JWT_PUBLIC_KEY="+e(k.publicKey.export({type:"spki",format:"pem"})))'
+	@node -e 'const {generateKeyPairSync}=require("crypto");const k=generateKeyPairSync("ed25519");const e=s=>s.replace(/\n/g,"\\n");console.log("JWT_PRIVATE_KEY=\""+e(k.privateKey.export({type:"pkcs8",format:"pem"}))+"\"");console.log("JWT_PUBLIC_KEY=\""+e(k.publicKey.export({type:"spki",format:"pem"}))+"\"")'
