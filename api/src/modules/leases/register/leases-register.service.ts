@@ -501,6 +501,7 @@ export class LeasesRegisterService {
       updatedAt: iso(l.updatedAt),
       rev: l.rev,
       importBatchId: l.importBatchId,
+      intakeSource: l.intakeSource ?? null,
       verificationFailed: l.verificationFailed,
     };
   }

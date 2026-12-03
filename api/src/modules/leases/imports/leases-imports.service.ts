@@ -65,7 +65,7 @@ export class LeasesImportsService {
 
   list(u: SessionUser) {
     const t = tid(u);
-    return this.tx.run(async (tx) => this.ser(tx, t, await tenantScoped(tx, leaseImportBatches, t).select().orderBy(desc(leaseImportBatches.createdAt)), false));
+    return this.tx.run(async (tx) => this.ser(tx, t, await tenantScoped(tx, leaseImportBatches, t).select(eq(leaseImportBatches.kind, "legacy")).orderBy(desc(leaseImportBatches.createdAt)), false));
   }
   get(u: SessionUser, code: string) {
     const t = tid(u);

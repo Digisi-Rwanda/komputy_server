@@ -207,6 +207,60 @@ class LeasesImportValidateResult(BaseModel):
     warnings: Annotated[int, Field(ge=0)]
 
 
+class LeasesIntakeCheckPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    batchId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    itemId: Annotated[int, Field(ge=0)]
+
+
+class LeasesIntakeCheckResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: str
+
+
+class LeasesIntakeCommitPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    batchId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    itemIds: list[Annotated[int, Field(ge=0)]] | None
+    requestedBy: str | None
+
+
+class LeasesIntakeCommitResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    created: Annotated[int, Field(ge=0)]
+    failed: Annotated[int, Field(ge=0)]
+    leaseIds: list[str]
+
+
+class LeasesIntakeExtractPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    batchId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    itemId: Annotated[int, Field(ge=0)]
+    requestedBy: str | None
+
+
+class LeasesIntakeExtractResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    leases: Annotated[int, Field(ge=0)]
+
+
+class LeasesIntakeParsePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    batchId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    stage: Literal["parse", "map"]
+    requestedBy: str | None
+
+
+class LeasesIntakeParseResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: Annotated[int, Field(ge=0)]
+    errors: Annotated[int, Field(ge=0)]
+
+
 class LeasesReportPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -274,6 +328,10 @@ JOBS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "leases.generate_journals": (LeasesGenerateJournalsPayload, LeasesGenerateJournalsResult),
     "leases.import_commit": (LeasesImportCommitPayload, LeasesImportCommitResult),
     "leases.import_validate": (LeasesImportValidatePayload, LeasesImportValidateResult),
+    "leases.intake_check": (LeasesIntakeCheckPayload, LeasesIntakeCheckResult),
+    "leases.intake_commit": (LeasesIntakeCommitPayload, LeasesIntakeCommitResult),
+    "leases.intake_extract": (LeasesIntakeExtractPayload, LeasesIntakeExtractResult),
+    "leases.intake_parse": (LeasesIntakeParsePayload, LeasesIntakeParseResult),
     "leases.report": (LeasesReportPayload, LeasesReportResult),
     "leases.verify_books": (LeasesVerifyBooksPayload, LeasesVerifyBooksResult),
     "notify.dispatch": (NotifyDispatchPayload, NotifyDispatchResult),
@@ -295,6 +353,10 @@ QUEUE_OF: dict[str, str] = {
     "leases.generate_journals": "leases",
     "leases.import_commit": "leases",
     "leases.import_validate": "leases",
+    "leases.intake_check": "leases",
+    "leases.intake_commit": "leases",
+    "leases.intake_extract": "leases",
+    "leases.intake_parse": "leases",
     "leases.report": "leases",
     "leases.verify_books": "leases",
     "notify.dispatch": "default",
@@ -316,6 +378,10 @@ RETRY: dict[str, bool] = {
     "leases.generate_journals": False,
     "leases.import_commit": False,
     "leases.import_validate": True,
+    "leases.intake_check": False,
+    "leases.intake_commit": False,
+    "leases.intake_extract": True,
+    "leases.intake_parse": True,
     "leases.report": True,
     "leases.verify_books": True,
     "notify.dispatch": True,

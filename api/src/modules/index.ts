@@ -20,6 +20,7 @@ import { EclSampleModule } from "./ecl/sample/ecl-sample.module";
 import { LeasesSetupModule } from "./leases/setup/leases-setup.module";
 import { LeasesRegisterModule } from "./leases/register/leases-register.module";
 import { LeasesImportsModule } from "./leases/imports/leases-imports.module";
+import { LeasesIntakeModule } from "./leases/intake/leases-intake.module";
 import { LeasesCloseModule } from "./leases/close/leases-close.module";
 import { LeasesJournalsModule } from "./leases/journals/leases-journals.module";
 import { LeasesReportsModule } from "./leases/reports/leases-reports.module";
@@ -74,6 +75,7 @@ export const FEATURE_MODULES = [
   LeasesSetupModule,
   LeasesRegisterModule,
   LeasesImportsModule,
+  LeasesIntakeModule,
   LeasesCloseModule,
   LeasesJournalsModule,
   LeasesReportsModule,

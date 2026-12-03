@@ -6,7 +6,7 @@ import { JOBS, type JobPayload, type JobResult } from "@/contracts/jobs";
 import { AppError } from "@/core/http/errors";
 import { QueueService } from "@/core/queue/queues";
 
-type SyncJob = "leases.calculate" | "leases.event_preview" | "leases.report";
+type SyncJob = "leases.calculate" | "leases.event_preview" | "leases.report" | "leases.intake_check" | "leases.intake_commit";
 const STATUS: Record<string, number> = {
   LEASE_INVALID: 422,
   LEASE_CONFLICT: 409,

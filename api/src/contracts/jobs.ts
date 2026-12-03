@@ -29,6 +29,14 @@ export const LeasesImportCommitPayload = z.object({ tenantId: z.string().min(1).
 export const LeasesImportCommitResult = z.object({ created: z.number().int().min(0), updated: z.number().int().min(0), failed: z.number().int().min(0), skipped: z.number().int().min(0) }).strict();
 export const LeasesImportValidatePayload = z.object({ tenantId: z.string().min(1).max(64), batchId: z.string().min(1).max(64), stage: z.enum(["parse","validate"]), fileId: z.string().nullable(), requestedBy: z.string().nullable() }).strict();
 export const LeasesImportValidateResult = z.object({ rows: z.number().int().min(0), errors: z.number().int().min(0), warnings: z.number().int().min(0) }).strict();
+export const LeasesIntakeCheckPayload = z.object({ tenantId: z.string().min(1).max(64), batchId: z.string().min(1).max(64), itemId: z.number().int().min(0) }).strict();
+export const LeasesIntakeCheckResult = z.object({ status: z.string() }).strict();
+export const LeasesIntakeCommitPayload = z.object({ tenantId: z.string().min(1).max(64), batchId: z.string().min(1).max(64), itemIds: z.array(z.number().int().min(0)).nullable(), requestedBy: z.string().nullable() }).strict();
+export const LeasesIntakeCommitResult = z.object({ created: z.number().int().min(0), failed: z.number().int().min(0), leaseIds: z.array(z.string()) }).strict();
+export const LeasesIntakeExtractPayload = z.object({ tenantId: z.string().min(1).max(64), batchId: z.string().min(1).max(64), itemId: z.number().int().min(0), requestedBy: z.string().nullable() }).strict();
+export const LeasesIntakeExtractResult = z.object({ leases: z.number().int().min(0) }).strict();
+export const LeasesIntakeParsePayload = z.object({ tenantId: z.string().min(1).max(64), batchId: z.string().min(1).max(64), stage: z.enum(["parse","map"]), requestedBy: z.string().nullable() }).strict();
+export const LeasesIntakeParseResult = z.object({ items: z.number().int().min(0), errors: z.number().int().min(0) }).strict();
 export const LeasesReportPayload = z.object({ tenantId: z.string().min(1).max(64), reportKind: z.enum(["portfolio","lease_schedule","reconciliation","roll_forward","maturity","current_split","disclosure"]), period: z.string().regex(/^\d{4}-\d{2}$/).nullable(), leaseId: z.string().nullable(), requestedBy: z.string().nullable(), fileId: z.string().max(26).nullable().optional() }).strict();
 export const LeasesReportResult = z.object({ fileId: z.string().nullable(), data: z.record(z.string(), z.unknown()).nullable() }).strict();
 export const LeasesVerifyBooksPayload = z.object({ tenantId: z.string().nullable().optional(), requestedBy: z.string().nullable().optional() }).strict();
@@ -53,6 +61,10 @@ export const JOBS = {
   "leases.generate_journals": { queue: "leases", retry: false, payload: LeasesGenerateJournalsPayload, result: LeasesGenerateJournalsResult },
   "leases.import_commit": { queue: "leases", retry: false, payload: LeasesImportCommitPayload, result: LeasesImportCommitResult },
   "leases.import_validate": { queue: "leases", retry: true, payload: LeasesImportValidatePayload, result: LeasesImportValidateResult },
+  "leases.intake_check": { queue: "leases", retry: false, payload: LeasesIntakeCheckPayload, result: LeasesIntakeCheckResult },
+  "leases.intake_commit": { queue: "leases", retry: false, payload: LeasesIntakeCommitPayload, result: LeasesIntakeCommitResult },
+  "leases.intake_extract": { queue: "leases", retry: true, payload: LeasesIntakeExtractPayload, result: LeasesIntakeExtractResult },
+  "leases.intake_parse": { queue: "leases", retry: true, payload: LeasesIntakeParsePayload, result: LeasesIntakeParseResult },
   "leases.report": { queue: "leases", retry: true, payload: LeasesReportPayload, result: LeasesReportResult },
   "leases.verify_books": { queue: "leases", retry: true, payload: LeasesVerifyBooksPayload, result: LeasesVerifyBooksResult },
   "notify.dispatch": { queue: "default", retry: true, payload: NotifyDispatchPayload, result: NotifyDispatchResult },

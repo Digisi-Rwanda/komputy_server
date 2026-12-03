@@ -332,8 +332,9 @@ async def import_validate(payload: LeasesImportValidatePayload, ctx: JobContext)
 # ─── Commit (I:382-519, 559-594) ───────────────────────────────────────────
 
 
-async def _commit_row(conn: Any, b: Any, r: Any) -> tuple[str, str]:
-    """Creates / replaces one draft. Returns (lease id, code); raises ValueError for a row-level failure."""
+async def _commit_row(conn: Any, b: Any, r: Any, shape: Any = None) -> tuple[str, str]:
+    """Creates / replaces one draft. Returns (lease id, code); raises ValueError for a row-level failure.
+    shape(terms, assessment) lets intake add step rents, options and components before validation."""
     v = _getter(b.mapping, r.values)
     et, ct, lt, vt = table("lease_entities"), table("lease_counterparties"), table("leases"), table("lease_versions")
     ent = await entity_of(conn, b.tenant_id, lock=True)
@@ -393,6 +394,8 @@ async def _commit_row(conn: Any, b: Any, r: Any) -> tuple[str, str]:
         "purchaseOption": {"exists": False, "reasonablyCertain": None, "rationale": ""},
         "termRationale": "Non cancellable term per contract (import).",
     }
+    if shape:
+        shape(terms, assessment)
     if r.action == "update" and r.lease_id:
         lease = (await conn.execute(select(lt).where(lt.c.id == r.lease_id, lt.c.tenant_id == b.tenant_id))).first()
         if lease is None:
@@ -423,7 +426,7 @@ async def _commit_row(conn: Any, b: Any, r: Any) -> tuple[str, str]:
                 location=v("location"),
                 currency=v("currency").upper(),
                 owner_id=b.created_by,
-                cost_centre="",
+                cost_centre=v("cost_centre"),
                 wizard_step=4,
                 rev=1,
                 import_batch_id=b.id,

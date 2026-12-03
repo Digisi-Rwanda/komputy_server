@@ -1,0 +1,182 @@
+"""Lease intake: sheet mapping (template, foreign layout, ledger), checks, Komputy form, extraction (mocked Claude), step rents."""
+
+import io
+from types import SimpleNamespace
+
+import pytest
+import xlsxwriter
+
+from komputy_workers.leases.intake import fv
+from komputy_workers.leases.intake.checks import check, coverage, to_date
+from komputy_workers.leases.intake.commit import payment_rule
+from komputy_workers.leases.intake.extract import ExtractError, extract, tool_schema
+from komputy_workers.leases.intake.form import read_form, summary_form
+from komputy_workers.leases.intake.sheets import PRESETS, auto_mapping, build_items, read_sheets, template_v2
+
+
+def xlsx(sheets: dict[str, list[list]]) -> bytes:
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    for name, rows in sheets.items():
+        ws = wb.add_worksheet(name)
+        for i, r in enumerate(rows):
+            ws.write_row(i, 0, r)
+    wb.close()
+    return buf.getvalue()
+
+
+def items_of(raw: bytes, name: str = "f.xlsx", preset: str | None = None) -> tuple[list[dict], list[dict]]:
+    sheets = read_sheets(name, raw)
+    m = auto_mapping(sheets, PRESETS.get(preset or ""))
+    return m, build_items(sheets, m)
+
+
+def test_template_v2_roundtrip() -> None:
+    m, items = items_of(template_v2(), "template.xlsx")
+    roles = {x["sheet"]: x["role"] for x in m}
+    assert roles == {"Lists": "ignore", "Leases": "leases", "Payments": "payments", "Options": "options", "Components": "components", "Documents": "documents", "Help": "ignore"}
+    assert all(v is not None for v in next(x for x in m if x["sheet"] == "Leases")["columns"].values())
+    hq = next(i for i in items if i["ref"] == "HQ-01")
+    assert len(hq["arrays"]["payments"]) == 2 and hq["arrays"]["payments"][1]["kind"]["value"] == "index_linked"
+    assert hq["arrays"]["options"][0]["kind"]["value"] == "extension"
+    assert hq["arrays"]["components"][0]["kind"]["value"] == "non_lease"
+    assert hq["file_name"] == "HQ-01 lease agreement.pdf"
+    issues, status = check(hq["fields"], hq["arrays"], None, "RWF")
+    assert status == "ready", issues
+
+
+def test_foreign_layout_synonyms_fuzzy_and_sniffing() -> None:
+    raw = xlsx({"Export": [
+        ["Contract No", "Asset Description", "Landlord", "Category", "Ccy", "Lease Start", "Expiry Date", "Monthly Rent", "Payment Frequency", "In advance or arrears", "Incremental borrowing rate", "Region code"],
+        ["C-100", "Warehouse", "Acme Ltd", "property", "USD", "01/02/2027", "31/01/2032", "12,500.00", "Monthly", "In advance", "9.5", "EA"],
+    ]})
+    m, [it] = items_of(raw)
+    cols = m[0]["columns"]
+    assert cols["Contract No"] == "lease_ref" and cols["Landlord"] == "lessor" and cols["Lease Start"] == "commencement_date"
+    assert cols["Monthly Rent"] == "payments.amount" and cols["Region code"] is None
+    issues, status = check(it["fields"], it["arrays"], None, "USD")
+    assert it["fields"]["commencement_date"]["value"] == "2027-02-01" and it["fields"]["timing"]["value"] == "advance"
+    assert it["arrays"]["payments"][0]["amount"]["value"] == "12500.00"
+    assert it["attributes"] == {"Region code": "EA"}
+    assert status == "ready", issues
+
+
+def test_payment_ledger_layout() -> None:
+    raw = xlsx({"Ledger": [
+        ["Lease ID", "Lease name", "Lessor", "Asset type", "Currency", "Start", "End", "Payment date", "Amount", "Timing"],
+        *[["V-1", "Van", "Fleet Co", "vehicles", "USD", "2027-01-01", "2027-12-31", f"2027-{m:02d}-01", 1000, "advance"] for m in range(1, 13)],
+    ]})
+    m, [it] = items_of(raw, preset="payment_ledger")
+    assert m[0]["role"] == "payments"
+    assert len(it["arrays"]["payments"]) == 12 and it["fields"]["lessor"]["value"] == "Fleet Co"
+    it["fields"]["frequency"] = fv("monthly", "user")
+    rule, manual = payment_rule(it["fields"], it["arrays"]["payments"])
+    assert rule is None and len(manual) == 12
+
+
+def test_checks_errors_and_coverage() -> None:
+    fields = {k: fv(v, "ai", 1, q, "high") for k, v, q in [
+        ("name", "Shop", "the Shop"), ("asset_class", "property", None), ("lessor", "L", None), ("currency", "USD", None),
+        ("commencement_date", "2027-01-01", None), ("end_date", "2026-12-31", None), ("frequency", "monthly", None),
+        ("timing", "advance", None), ("discount_rate_pct", "0.05", None)]}
+    pays = [{"from": fv("2027-01-01", "ai"), "to": fv("2027-06-30", "ai"), "amount": fv("abc", "ai"), "kind": fv("fixed", "ai")}]
+    issues, status = check(fields, {"payments": pays}, "Lease of THE   shop. Rent in EUR.", "USD")
+    msgs = " ".join(i["message"] for i in issues)
+    assert status == "error"
+    assert "End date must be after" in msgs and "looks like a decimal" in msgs and "isn't a valid amount" in msgs and "also mentions EUR" in msgs
+    assert fields["name"]["confidence"] == "high"  # quote found despite case and spacing
+    fields["name"]["quote"] = "not in the text"
+    check(fields, {"payments": pays}, "Lease of the shop", "USD")
+    assert fields["name"]["confidence"] == "low"
+
+
+def test_coverage_gaps_and_overlaps() -> None:
+    p = lambda f, t: {"from": fv(f, "sheet"), "to": fv(t, "sheet"), "kind": fv("fixed", "sheet")}  # noqa: E731
+    assert coverage([p("2027-01-01", "2027-12-31"), p("2028-01-01", "2028-12-31")], "2027-01-01", "2028-12-31") == []
+    msgs = [i["message"] for i in coverage([p("2027-03-01", "2027-12-31"), p("2027-12-01", "2028-06-30")], "2027-01-01", "2028-12-31")]
+    assert any("rent free" in m for m in msgs) and any("overlap" in m for m in msgs) and any("stop before" in m for m in msgs)
+    assert to_date("45658") == "2025-01-01"
+
+
+def test_payment_rule_steps() -> None:
+    fields = {"commencement_date": fv("2027-01-01", "sheet"), "end_date": fv("2029-12-31", "sheet"), "timing": fv("arrears", "sheet")}
+    pays = [
+        {"from": fv("2027-04-01", "s"), "to": fv("2027-12-31", "s"), "amount": fv("100", "s"), "frequency": fv("monthly", "s"), "kind": fv("fixed", "s")},
+        {"from": fv("2028-01-01", "s"), "to": fv("2028-12-31", "s"), "amount": fv("110", "s"), "frequency": fv("monthly", "s"), "kind": fv("fixed", "s")},
+        {"from": fv("2029-01-01", "s"), "to": fv("2029-12-31", "s"), "amount": fv("50", "s"), "frequency": fv("monthly", "s"), "kind": fv("variable", "s")},
+    ]
+    rule, manual = payment_rule(fields, pays)
+    assert manual == [] and rule["amount"] == "100" and rule["timing"] == "arrears"
+    assert rule["amountSteps"] == [{"from": "2027-01-01", "amount": "0"}, {"from": "2027-04-01", "amount": "100"}, {"from": "2028-01-01", "amount": "110"}, {"from": "2029-01-01", "amount": "0"}]
+    from komputy_workers.leases.domain.engine import build_cash_flows
+
+    flows = build_cash_flows({"commencementDate": "2027-01-01", "endDate": "2029-12-31", "paymentRule": rule})
+    assert sum(f.amount for f in flows) == 9 * 100 + 12 * 110
+
+
+def test_form_read_back() -> None:
+    from pypdf import PdfReader, PdfWriter
+
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(summary_form())))
+    vals = {"name": "Depot", "commencement_date": "2027-01-01", "payments.1.amount": "900", "payments.1.from": "2027-01-01", "options.1.kind": "extension"}
+    for page in w.pages:
+        w.update_page_form_field_values(page, vals, auto_regenerate=False)
+    buf = io.BytesIO()
+    w.write(buf)
+    fields, arrays = read_form(buf.getvalue())
+    assert fields["name"] == {"value": "Depot", "source": "form", "confidence": "high"}
+    assert arrays["payments"][0]["amount"]["value"] == "900" and arrays["options"][0]["kind"]["value"] == "extension"
+    assert read_form(template_v2()) is None
+
+
+class FakeStream:
+    def __init__(self, msg):
+        self.msg = msg
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def get_final_message(self):
+        return self.msg
+
+
+def fake_client(msg, seen: dict):
+    def stream(**kw):
+        seen.update(kw)
+        return FakeStream(msg)
+
+    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
+
+
+def ev(v, page=1, quote=None, c="high"):
+    return {"value": v, "page": page, "quote": quote, "confidence": c}
+
+
+async def test_extract_mocked_two_leases() -> None:
+    lease = {k: ev(None, None, None, "high") for k in tool_schema()["input_schema"]["properties"]["leases"]["items"]["properties"]}
+    lease |= {"name": ev("Unit 4", 2, "Unit 4"), "payments": [{"from": ev("2027-01-01"), "to": ev(None), "amount": ev("500"), "frequency": ev("monthly"), "kind": ev("fixed"), "index_name": ev(None), "index_base": ev(None)}], "options": [], "components": []}
+    msg = SimpleNamespace(
+        stop_reason="tool_use", model="claude-opus-5-5",
+        content=[SimpleNamespace(type="tool_use", name="record_leases", input={"leases": [lease, lease]})],
+        usage=SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+    )
+    seen: dict = {}
+    res = await extract("c.pdf", b"%PDF-1.4", [], "opus", client=fake_client(msg, seen))
+    assert len(res["leases"]) == 2 and res["tokens"] == 1200 and res["model"] == "claude-opus-5-5"
+    fields, arrays = res["leases"][0]
+    assert fields["name"] == {"value": "Unit 4", "source": "ai", "page": 2, "quote": "Unit 4", "confidence": "high"}
+    assert fields["lessor"]["value"] is None and arrays["payments"][0]["amount"]["value"] == "500"
+    assert seen["messages"][0]["content"][0]["type"] == "document" and seen["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert seen["tools"][0]["strict"] is True and seen["model"] == "claude-opus-5-5"
+
+
+async def test_extract_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(ExtractError, match="ANTHROPIC_API_KEY"):
+        await extract("c.pdf", b"x", [])
+    refused = SimpleNamespace(stop_reason="refusal", content=[], usage=None, model="m")
+    with pytest.raises(ExtractError, match="declined"):
+        await extract("c.pdf", b"x", [], client=fake_client(refused, {}))

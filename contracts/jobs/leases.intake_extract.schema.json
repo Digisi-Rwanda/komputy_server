@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "leases.intake_extract",
+  "queue": "leases",
+  "retry": true,
+  "payload": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tenantId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "batchId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "itemId": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "requestedBy": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "tenantId",
+      "batchId",
+      "itemId",
+      "requestedBy"
+    ]
+  },
+  "result": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "leases": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "required": [
+      "leases"
+    ]
+  }
+}

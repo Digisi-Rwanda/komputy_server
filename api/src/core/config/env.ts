@@ -32,6 +32,8 @@ export const EnvSchema = z.object({
   EXPECTED_WORKERS: z.string().default("nest-worker,py-ecl-io,py-ecl-calc,py-leases").transform((s) => s.split(",").map((n) => n.trim()).filter(Boolean)),
   GIT_SHA: z.string().optional(),
   RENDER_GIT_COMMIT: z.string().optional(),
+  /** Lease intake: contracts are read by Claude in the python worker; the API only reports whether it is configured. */
+  ANTHROPIC_API_KEY: z.string().optional().transform((v) => v || undefined),
 });
 export type Env = z.infer<typeof EnvSchema>;
 

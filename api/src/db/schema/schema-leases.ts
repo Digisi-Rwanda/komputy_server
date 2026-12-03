@@ -36,6 +36,9 @@ export const leaseEntities = pgTable(
     batchSeq: integer("batch_seq").default(0).notNull(),
     importSeq: integer("import_seq").default(0).notNull(),
     importMapping: jsonb("import_mapping"),
+    intakeAiEnabled: boolean("intake_ai_enabled").default(false).notNull(),
+    intakeModel: varchar("intake_model", { length: 16 }).default("opus").notNull(),
+    intakePresets: jsonb("intake_presets").default([]).notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -114,6 +117,7 @@ export const leases = pgTable(
     wizardStep: integer("wizard_step").default(0).notNull(),
     rev: integer("rev").default(1).notNull(),
     importBatchId: varchar("import_batch_id", { length: 26 }),
+    intakeSource: jsonb("intake_source"),
     verificationFailed: boolean("verification_failed").default(false).notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -157,6 +161,7 @@ export const leaseVersions = pgTable(
     calcAt: tz("calc_at"),
     inputChecksum: varchar("input_checksum", { length: 64 }),
     engineVersion: varchar("engine_version", { length: 32 }),
+    attributes: jsonb("attributes").default({}).notNull(),
   },
   (t) => [
     index("ix_lease_versions_lease_id").on(t.leaseId),
@@ -333,6 +338,10 @@ export const leaseImportBatches = pgTable(
     warningsAccepted: boolean("warnings_accepted").default(false).notNull(),
     warningsAcceptedBy: varchar("warnings_accepted_by", { length: 26 }),
     templateVersion: text("template_version").notNull(),
+    kind: varchar("kind", { length: 16 }).default("legacy").notNull(),
+    preset: text("preset"),
+    sheets: jsonb("sheets").default([]).notNull(),
+    files: jsonb("files").default([]).notNull(),
     createdBy: varchar("created_by", { length: 26 }).notNull(),
     createdAt: createdAt(),
     committedBy: varchar("committed_by", { length: 26 }),
@@ -362,8 +371,71 @@ export const leaseImportRows = pgTable(
     leaseId: varchar("lease_id", { length: 26 }),
     outcome: varchar("outcome", { length: 16 }),
     outcomeMessage: text("outcome_message"),
+    status: varchar("status", { length: 16 }),
+    documentId: varchar("document_id", { length: 26 }),
+    fileName: text("file_name"),
+    fields: jsonb("fields").default({}).notNull(),
+    arrays: jsonb("arrays").default({}).notNull(),
+    model: varchar("model", { length: 32 }),
+    tokens: integer("tokens"),
+    cost: numeric("cost", { precision: 12, scale: 6 }),
+    message: text("message"),
   },
   (t) => [index("ix_lease_import_rows_batch_id").on(t.batchId), index("ix_lease_import_rows_tenant_id").on(t.tenantId)],
+);
+
+const versionId = () =>
+  varchar("version_id", { length: 26 })
+    .notNull()
+    .references(() => leaseVersions.id, { onDelete: "cascade" });
+
+/** Step rents, CPI and variable lines per version (intake); the engine reads them through terms.paymentRule. */
+export const leasePaymentLines = pgTable(
+  "lease_payment_lines",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    versionId: versionId(),
+    seq: integer("seq").notNull(),
+    fromDate: date("from_date"),
+    toDate: date("to_date"),
+    amount: money("amount").notNull(),
+    frequency: varchar("frequency", { length: 16 }).notNull(),
+    kind: varchar("kind", { length: 24 }).notNull(),
+    indexName: text("index_name"),
+    indexBase: text("index_base"),
+  },
+  (t) => [index("ix_lease_payment_lines_version_id").on(t.versionId), index("ix_lease_payment_lines_tenant_id").on(t.tenantId)],
+);
+
+export const leaseOptions = pgTable(
+  "lease_options",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    versionId: versionId(),
+    kind: varchar("kind", { length: 16 }).notNull(),
+    exerciseFrom: date("exercise_from"),
+    exerciseTo: date("exercise_to"),
+    newEndDate: date("new_end_date"),
+    price: money("price"),
+    reasonablyCertain: boolean("reasonably_certain").notNull(),
+  },
+  (t) => [index("ix_lease_options_version_id").on(t.versionId), index("ix_lease_options_tenant_id").on(t.tenantId)],
+);
+
+export const leaseComponents = pgTable(
+  "lease_components",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    versionId: versionId(),
+    name: text("name").notNull(),
+    kind: varchar("kind", { length: 16 }).notNull(),
+    amount: money("amount").notNull(),
+    frequency: varchar("frequency", { length: 16 }).notNull(),
+  },
+  (t) => [index("ix_lease_components_version_id").on(t.versionId), index("ix_lease_components_tenant_id").on(t.tenantId)],
 );
 
 export const leaseSavedViews = pgTable(

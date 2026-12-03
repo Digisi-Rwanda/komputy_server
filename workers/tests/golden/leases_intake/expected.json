@@ -1,0 +1,151 @@
+{
+  "office_kigali.pdf": {
+    "fields": {
+      "lease_ref": "LA-2027-014",
+      "lessor": "Vision City Estates Ltd",
+      "currency": "RWF",
+      "commencement_date": "2027-01-01",
+      "end_date": "2031-12-31",
+      "frequency": "monthly",
+      "timing": "advance",
+      "rent_free_months": "2",
+      "deposit": "9000000"
+    },
+    "payments": [
+      [
+        "2027-01-01",
+        "2028-12-31",
+        "4500000"
+      ],
+      [
+        "2029-01-01",
+        "2031-12-31",
+        "4725000"
+      ]
+    ],
+    "options": [
+      [
+        "extension",
+        "2036-12-31"
+      ]
+    ]
+  },
+  "fleet_hilux.pdf": {
+    "fields": {
+      "lease_ref": "RML-FL-0732",
+      "lessor": "Rwanda Motor Leasing Ltd",
+      "currency": "RWF",
+      "commencement_date": "2027-02-01",
+      "end_date": "2030-01-31",
+      "frequency": "monthly",
+      "timing": "arrears",
+      "asset_class": "vehicles"
+    },
+    "payments": [
+      [
+        "2027-02-01",
+        "2030-01-31",
+        "1850000"
+      ]
+    ],
+    "options": []
+  },
+  "generator_cpi.pdf": {
+    "fields": {
+      "lease_ref": "EQ-5531",
+      "lessor": "PowerGen Africa SA",
+      "currency": "USD",
+      "commencement_date": "2027-07-01",
+      "end_date": "2032-06-30",
+      "frequency": "quarterly",
+      "timing": "advance"
+    },
+    "payments": [
+      [
+        "2027-07-01",
+        "2032-06-30",
+        "18000"
+      ]
+    ],
+    "options": []
+  },
+  "land_musanze.pdf": {
+    "fields": {
+      "lease_ref": "LND-77",
+      "lessor": "Musanze District",
+      "currency": "RWF",
+      "commencement_date": "2027-01-01",
+      "end_date": "2046-12-31",
+      "frequency": "annual",
+      "timing": "advance",
+      "asset_class": "land"
+    },
+    "payments": [
+      [
+        "2027-01-01",
+        "2046-12-31",
+        "12000000"
+      ]
+    ],
+    "options": []
+  },
+  "it_servers.pdf": {
+    "fields": {
+      "lease_ref": "ITL-2027-3",
+      "lessor": "Datacore Leasing Ltd",
+      "currency": "USD",
+      "commencement_date": "2027-03-01",
+      "end_date": "2030-02-28",
+      "frequency": "monthly",
+      "timing": "advance",
+      "purchase_option_price": "5000"
+    },
+    "payments": [
+      [
+        "2027-03-01",
+        "2030-02-28",
+        "4200"
+      ]
+    ],
+    "options": [
+      [
+        "purchase",
+        ""
+      ]
+    ]
+  },
+  "retail_steps.pdf": {
+    "fields": {
+      "lease_ref": "RT-09",
+      "lessor": "Kigali Heights Ltd",
+      "currency": "RWF",
+      "commencement_date": "2027-04-01",
+      "end_date": "2030-03-31",
+      "frequency": "monthly",
+      "timing": "advance"
+    },
+    "payments": [
+      [
+        "2027-04-01",
+        "2028-03-31",
+        "2000000"
+      ],
+      [
+        "2028-04-01",
+        "2029-03-31",
+        "2100000"
+      ],
+      [
+        "2029-04-01",
+        "2030-03-31",
+        "2200000"
+      ]
+    ],
+    "options": [
+      [
+        "termination",
+        ""
+      ]
+    ]
+  }
+}
