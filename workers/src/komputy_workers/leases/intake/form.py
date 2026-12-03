@@ -38,7 +38,7 @@ def summary_form() -> bytes:
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     c.setTitle("Komputy Lease Summary")
-    w, h = A4
+    _w, h = A4
     form = c.acroForm
     form.textfield(name=MARKER, value=VERSION, x=0, y=0, width=1, height=1, borderWidth=0, fieldFlags="readOnly")
     y = h - 50

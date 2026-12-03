@@ -1,5 +1,6 @@
 """Deterministic checks shared by the sheet, contract and form paths: normalize values, add issues, lower confidence."""
 
+import itertools
 import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -166,7 +167,7 @@ def coverage(pays: list[dict], cd: str, ed: str) -> list[dict]:
     out = []
     if lines[0][0] > cd:
         out.append({"field": "payments", "level": "warning", "message": f"No payments from {cd} to {lines[0][0]}: is it rent free?"})
-    for (_, t1), (f2, _) in zip(lines, lines[1:], strict=False):
+    for (_, t1), (f2, _) in itertools.pairwise(lines):
         nxt = (date.fromisoformat(t1) + timedelta(days=1)).isoformat()
         if f2 > nxt:
             out.append({"field": "payments", "level": "warning", "message": f"Gap in payments between {t1} and {f2}."})
