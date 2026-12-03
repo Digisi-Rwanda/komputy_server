@@ -10,16 +10,22 @@ infra:
 	$(COMPOSE) up -d
 
 infra-down:
+	@pkill -f "[k]omputy_web/node_modules/.bin/next dev" 2>/dev/null; true
 	$(COMPOSE) down
 
 # Whole local stack: infra (healthy), .env + JWT keys, migrations, then API, workers and the web app (../komputy_web).
 up: env
-	$(COMPOSE) up -d --wait
+	# minio-init is a one-shot (exits 0); Compose v5 --wait treats any exited container as a failure, so wait on the services only.
+	$(COMPOSE) up -d --wait postgres redis minio mailpit
+	$(COMPOSE) run --rm minio-init
 	$(MAKE) migrate
-	{ cat Procfile.dev; echo 'web: cd ../komputy_web && API_URL=http://localhost:4100 npm run dev'; } > .Procfile.up
+	# a leftover web dev server (Ctrl+C that did not reach it) makes Next refuse to start a second one
+	@pkill -f "[k]omputy_web/node_modules/.bin/next dev" 2>/dev/null; true
+	{ cat Procfile.dev; echo 'web: cd ../komputy_web && PORT=3000 API_URL=http://localhost:4100 npm run dev'; } > .Procfile.up
 	uvx honcho -f .Procfile.up -e .env start
 
 down:
+	@pkill -f "[k]omputy_web/node_modules/.bin/next dev" 2>/dev/null; true
 	$(COMPOSE) down
 
 reset:
