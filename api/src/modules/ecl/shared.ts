@@ -79,6 +79,9 @@ export const RunView = z.object({
       stage: z.string().nullable(),
       message: z.string(),
       ref: z.string().nullable(),
+      at: z.string().nullable(),
+      /** Loans in the exposure (EAD) input, the scope the failure blocked; null when not uploaded. */
+      affectedLoans: z.number().int().nullable(),
     })
     .nullable(),
   progress: z.unknown().nullable(),
@@ -88,6 +91,12 @@ export const RunView = z.object({
   warnings: z.array(z.string()),
 });
 export type RunViewT = z.infer<typeof RunView>;
+/** C1: reconChecks() shape; engine rows carry expected/actual/difference + detail, seeded rows formula + rows. */
+export const ReconCheck = z.object({
+  name: z.string(), passed: z.boolean(), expected: z.number().nullable(), actual: z.number().nullable(), difference: z.number().nullable(),
+  detail: z.string().nullable(), formula: z.string().nullable(), rows: z.array(z.tuple([z.string(), z.string()])),
+});
+
 
 type ViewRow = {
   id: string;
@@ -117,6 +126,7 @@ type ViewRow = {
   failure_stage: string | null;
   failure_message: string | null;
   failure_ref: string | null;
+  finished_at: Date | null;
   engine_progress: unknown;
   locked_at: Date | null;
   supersedes_run_id: string | null;
@@ -170,7 +180,7 @@ export async function runViews(
       case when jsonb_typeof(r.reconciliation) = 'array' then (select count(*)::int from jsonb_array_elements(r.reconciliation) c where (c->>'passed')::boolean) else 0 end as checks_passed,
       case when jsonb_typeof(r.reconciliation) = 'array' then jsonb_array_length(r.reconciliation) else 0 end as checks_total,
       u.name as by_name, r.created_by_user_id, rv.name as reviewer_name, r.reviewed_by_user_id, r.signed_off_at, r.created_at, r.updated_at,
-      r.failure_stage, r.failure_message, r.failure_ref, r.engine_progress, r.locked_at, r.supersedes_run_id, r.run_warnings,
+      r.failure_stage, r.failure_message, r.failure_ref, r.finished_at, r.engine_progress, r.locked_at, r.supersedes_run_id, r.run_warnings,
       (select json_agg(json_build_object('kind', up.kind, 'validationStatus', up.validation_status, 'warningsAccepted', up.warnings_accepted, 'rows', up.row_count))
          from ecl_run_uploads up where up.run_id = r.id and up.tenant_id = r.tenant_id) as uploads,
       exists (select 1 from ecl_validation_jobs j where j.run_id = r.id and j.tenant_id = r.tenant_id and j.status in ('queued','running')) as validating
@@ -252,6 +262,8 @@ function toView(r: ViewRow): RunViewT {
           stage: r.failure_stage,
           message: r.failure_message,
           ref: r.failure_ref,
+          at: iso(r.finished_at),
+          affectedLoans: uploads.find((x) => x.kind.toUpperCase() === "EAD")?.rows ?? null,
         }
       : null,
     progress: r.engine_progress ?? null,
