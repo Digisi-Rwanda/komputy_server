@@ -43,10 +43,10 @@ export class LeasesCloseController {
   resolve(@Param("period") p: string, @Param("pid") pid: string, @Body() b: ResolveDto, @CurrentUser() u: SessionUser) { return this.svc.resolvePayment(u, p, pid, b.resolution, b.note); }
 
   @Post(":period/lock")
-  @Route({ auth: "user", permission: "leases.post", out: OkOut })
+  @Route({ auth: "user", permission: "leases.post", stepUp: true, out: OkOut })
   lock(@Param("period") p: string, @Body() b: LockDto, @CurrentUser() u: SessionUser) { return this.svc.lock(u, p, b.confirm); }
 
   @Post(":period/reopen")
-  @Route({ auth: "user", permission: "leases.review", out: OkOut })
+  @Route({ auth: "user", permission: "leases.review", stepUp: true, out: OkOut })
   reopen(@Param("period") p: string, @Body() b: ReopenDto, @CurrentUser() u: SessionUser) { return this.svc.reopen(u, p, b.reason); }
 }
