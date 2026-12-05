@@ -32,11 +32,11 @@ export class EclReviewController {
   resubmit(@Param("id") id: string, @Body() b: DecisionDto, @CurrentUser() u: SessionUser) { return this.svc.decide(ws(u), id, "resubmit", b.comment); }
 
   @Post("return")
-  @Route({ auth: "user", permission: "ecl.review", out: ReviewOut })
+  @Route({ auth: "user", permission: "ecl.review", stepUp: true, out: ReviewOut })
   ret(@Param("id") id: string, @Body() b: RequiredDto, @CurrentUser() u: SessionUser) { return this.svc.decide(ws(u), id, "return", b.comment); }
 
   @Post("sign-off")
-  @Route({ auth: "user", permission: "ecl.review", out: ReviewOut })
+  @Route({ auth: "user", permission: "ecl.review", stepUp: true, out: ReviewOut })
   signOff(@Param("id") id: string, @Body() b: DecisionDto, @CurrentUser() u: SessionUser) { return this.svc.decide(ws(u), id, "sign_off", b.comment); }
 
   @Post("archive")
