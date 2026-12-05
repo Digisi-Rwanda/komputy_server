@@ -79,7 +79,7 @@ export class EclReviewService {
   }
 
   private async notify(tx: Tx, u: WsUser, run: RunRow, d: Decision, comment: string | null, reviewerId: string | null) {
-    const href = `/ecl/runs/${run.id}/summary`;
+    const href = `/ecl/runs/${run.id}`;
     const msg: Partial<Record<Decision, { to: string[] | "*reviewers"; title: string; body: string; action: string }>> = {
       submit: { to: reviewerId ? [reviewerId] : "*reviewers", title: `${run.name} is ready for sign off`, body: `Submitted by ${u.name}`, action: "Review" },
       resubmit: { to: run.reviewedByUserId ? [run.reviewedByUserId] : "*reviewers", title: `${run.name} is ready for sign off`, body: `Resubmitted by ${u.name}`, action: "Review" },
