@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { decimal, dto } from "@/core/http/dto";
 
-export const REPORT_KINDS = ["roll_forward", "maturity", "current_split", "disclosure"] as const;
+export const REPORT_KINDS = ["roll_forward", "maturity", "current_split", "disclosure", "close_checklist"] as const;
 export class ReportDto extends dto(z.object({ kind: z.enum(REPORT_KINDS), period: z.string().max(7) })) {}
 export class PortfolioQueryDto extends dto(z.object({ period: z.string().regex(/^\d{4}-\d{2}$/).optional() })) {}
 /** workers/leases/reports.py portfolio(): every amount is a 2dp decimal string. */
@@ -27,3 +27,16 @@ export const KindsOut = z.array(z.object({ kind: z.enum(REPORT_KINDS), label: z.
 export const QueuedOut = z.object({ queued: z.literal(true), fileId: z.string() });
 export const ReportsOut = z.array(z.object({ id: z.string(), fileName: z.string(), kind: z.string().nullable(), period: z.string().nullable(), size: z.number().nullable(), createdBy: z.string().nullable(), createdAt: z.string().nullable() }));
 export const UrlOut = z.object({ url: z.string() });
+
+/** N6 overview in one call (shape agreed with the web adapter). Money: decimal strings; last* = the prior month; rundown = 36 month ends from the period. */
+const Step = z.object({ id: z.string(), status: z.string(), doneBy: z.string().nullish(), doneAt: z.string().nullish(), note: z.string().nullish() });
+export const DashboardOut = z.object({
+  currency: z.string(),
+  totals: z.object({ liability: decimal, rou: decimal, lastLiability: decimal.nullable(), lastRou: decimal.nullable(), active: z.number().int(), limit: z.number().int().nullable() }),
+  rundown: z.array(z.object({ month: z.string(), liability: decimal, rou: decimal })),
+  /** Next month's scheduled payments (schedules are monthly): total, leases paying, earliest due date (ISO). */
+  next30: z.object({ amount: decimal, count: z.number().int(), due: z.string().nullable() }),
+  expiring: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), counterparty: z.string(), end: z.string(), liability: decimal })),
+  period: z.object({ key: z.string(), status: z.string(), started: z.boolean(), steps: z.array(Step) }).nullable(),
+  inbox: z.object({ waiting: z.number().int(), submitted: z.number().int() }),
+});
