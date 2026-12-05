@@ -88,4 +88,8 @@ export class EclRunsController {
   @Post(":id/compute")
   @Route({ auth: "user", permission: "ecl.prepare", out: ComputeOut, status: 202 })
   compute(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.compute(ws(u), id); }
+
+  @Post(":id/compute/cancel")
+  @Route({ auth: "user", permission: "ecl.prepare", out: ComputeOut })
+  cancel(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.cancel(ws(u), id); }
 }
