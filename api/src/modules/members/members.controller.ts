@@ -30,6 +30,10 @@ export class MembersController {
   @Route({ auth: "user", permission: "members.manage", out: OkOut })
   remove(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.remove(u, id); }
 
+  @Post(":id/reset-mfa")
+  @Route({ auth: "user", permission: "members.manage", stepUp: true, out: OkOut })
+  resetMfa(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.resetMfa(u, id); }
+
   @Post("remind-mfa")
   @Route({ auth: "user", permission: "members.manage", out: SentOut })
   remind(@Body() b: RemindDto, @CurrentUser() u: SessionUser) { return this.svc.remindMfa(u, b.membershipIds); }
