@@ -8,6 +8,7 @@ exactly as the original's asyncpg copy_records_to_table.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -24,7 +25,7 @@ BATCH_SIZE = 50_000
 
 PD_COLS = ("id", "run_id", "tenant_id", "segment", "month", "transition",
            "s1_prob", "s2_prob", "s3_prob", "marginal_pd", "cure_rate")
-LGD_COLS = ("id", "run_id", "tenant_id", "loan_id", "customer_id", "eir", "sum_discounted_collat")
+LGD_COLS = ("id", "run_id", "tenant_id", "loan_id", "customer_id", "eir", "sum_discounted_collat", "detail")
 EAD_COLS = ("id", "run_id", "tenant_id", "loan_id", "customer_id", "segment", "stage",
             "snapshot_date", "period_since_orig", "period_to_discount",
             "monthly_instalment", "bal_after_repayment", "bal_after_missed",
@@ -83,10 +84,29 @@ def pd_records(run_id: str, tenant_id: str, df: pd.DataFrame) -> list[tuple[Any,
     ]
 
 
-def lgd_records(run_id: str, tenant_id: str, df: pd.DataFrame) -> list[tuple[Any, ...]]:
+def _s(v: Any) -> str:
+    return str(_to_decimal(v))
+
+
+def lgd_detail(r: dict[str, Any], parameters: dict[str, dict[str, float]]) -> str:
+    """Step 1 walkthrough for one loan (lgd_engine columns), decimals as strings; factor = (1 - haircut) x (1 + EIR)^-years."""
+    eir = float(r["Collateral EIR"] or 0)
+    coll = []
+    for t in [c[len("Allocated "):] for c in r if c.startswith("Allocated ")]:
+        p = parameters.get(t)
+        factor = (1.0 - p["haircut"]) * (1.0 + eir) ** (-p["time_to_realize"]) if p else 0.0
+        coll.append({"type": t, "value": _s(r.get(t)), "allocated": _s(r[f"Allocated {t}"]),
+                     "haircut": _s(p["haircut"]) if p else None, "years": _s(p["time_to_realize"]) if p else None,
+                     "factor": _s(factor), "discounted": _s(r[f"Discounted {t}"])})
+    return json.dumps({"outstanding": _s(r.get("Outstanding Amount")), "customerExposure": _s(r.get("Total Customer Exposure")),
+                       "proportion": _s(r.get("Loan Proportion")), "collateral": coll})
+
+
+def lgd_records(run_id: str, tenant_id: str, df: pd.DataFrame, parameters: dict[str, dict[str, float]] | None = None) -> list[tuple[Any, ...]]:
     return [
         (new_id(), run_id, tenant_id, str(r["Loan ID"]), str(r["Customer ID"]),
-         _to_decimal(r["Collateral EIR"]), _to_decimal(r["Discounted Collateral"]))
+         _to_decimal(r["Collateral EIR"]), _to_decimal(r["Discounted Collateral"]),
+         lgd_detail(r, parameters) if parameters is not None else None)
         for r in df.to_dict(orient="records")
     ]
 
@@ -135,8 +155,9 @@ async def insert_pd(conn: AsyncConnection, run_id: str, tenant_id: str, df: pd.D
     return await _copy(conn, "ecl_pd_results", PD_COLS, pd_records(run_id, tenant_id, df))
 
 
-async def insert_lgd(conn: AsyncConnection, run_id: str, tenant_id: str, df: pd.DataFrame) -> int:
-    return await _copy(conn, "ecl_lgd_results", LGD_COLS, lgd_records(run_id, tenant_id, df))
+async def insert_lgd(conn: AsyncConnection, run_id: str, tenant_id: str, df: pd.DataFrame,
+                     parameters: dict[str, dict[str, float]] | None = None) -> int:
+    return await _copy(conn, "ecl_lgd_results", LGD_COLS, lgd_records(run_id, tenant_id, df, parameters))
 
 
 async def insert_ead(conn: AsyncConnection, run_id: str, tenant_id: str, df: pd.DataFrame) -> int:
