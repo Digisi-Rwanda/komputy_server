@@ -1,0 +1,1 @@
+ALTER TABLE "ecl_lgd_results" ADD COLUMN "detail" jsonb;
