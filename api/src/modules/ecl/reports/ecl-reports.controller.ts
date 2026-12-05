@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Param, Post } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
 import { ws } from "../shared";
-import { BundleDto, Download, Exports, ExportStatus, GenerateReportDto, Kinds, Queued } from "./ecl-reports.dto";
+import { BundleDto, Download, Exports, ExportsQueryDto, ExportStatus, GenerateReportDto, Kinds, Queued } from "./ecl-reports.dto";
 import { EclReportsService } from "./ecl-reports.service";
 
 /** /api/ecl reports and downloads (owner: N2). Any ECL member may export (original: require_tenant_member). */
@@ -17,7 +17,7 @@ export class EclReportsController {
 
   @Get("reports/exports")
   @Route({ auth: "user", permission: "ecl.view", out: Exports })
-  exports(@CurrentUser() u: SessionUser) { return this.svc.exports(ws(u)); }
+  exports(@Query() q: ExportsQueryDto, @CurrentUser() u: SessionUser) { return this.svc.exports(ws(u), q.limit, q.cursor); }
 
   @Get("files/:fileId/download")
   @Route({ auth: "user", permission: "ecl.view", out: Download })
