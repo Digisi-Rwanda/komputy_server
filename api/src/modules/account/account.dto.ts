@@ -23,4 +23,7 @@ export const PhotoOut = z.object({ photo: z.string().nullable() });
 export const AppearanceOut = z.object({ appearance: z.record(z.string(), z.unknown()) });
 export const MfaSetupOut = z.object({ uri: z.string(), secret: z.string(), backupCodes: z.array(z.string()) });
 export const CodesOut = z.object({ backupCodes: z.array(z.string()) });
-export const SessionsOut = z.array(z.object({ id: z.string(), name: z.string(), mobile: z.boolean(), current: z.boolean(), lastSeen: z.string() }));
+/** location: no geo lookup is configured, so it is null and the UI shows the ip. */
+export const SessionsOut = z.array(z.object({ id: z.string(), name: z.string(), mobile: z.boolean(), current: z.boolean(), lastSeen: z.string(), ip: z.string().nullable(), location: z.string().nullable() }));
+export class SecurityEventsQueryDto extends dto(z.object({ cursor: z.string().max(26).optional(), limit: z.coerce.number().int().min(1).max(100).default(30) })) {}
+export const SecurityEventsOut = z.object({ items: z.array(z.object({ id: z.string(), at: z.string(), action: z.string(), label: z.string(), ip: z.string().nullable(), userAgent: z.string().nullable() })), nextCursor: z.string().nullable() });
