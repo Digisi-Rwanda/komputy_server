@@ -714,7 +714,7 @@ export class PlatformService {
         {
           kind: "access",
           title: `${NAME[input.service]} ${verb}`,
-          href: "/admin/services",
+          href: "/admin/plan",
           body: stop
             ? (input.clientMessage ??
               "Your data stays available view only. Contact your account manager to continue.")
