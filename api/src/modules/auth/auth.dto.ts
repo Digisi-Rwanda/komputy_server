@@ -32,6 +32,8 @@ export const SessionOut = z.object({
   user: z.object({ id: z.string(), name: z.string(), email: z.string(), initials: z.string(), title: z.string().optional(), image: z.string().nullable(), emailVerified: z.boolean(), mfa: z.boolean(), staff: z.enum(["admin", "sales", "support"]).nullable() }),
   workspace: WorkspaceOut.nullable(), workspaceRole: z.enum(["owner", "admin", "member"]).nullable(), services: svcRole,
   mfaPending: z.boolean(), suspended: z.boolean(), idleSignout: z.boolean(), supportSession: z.object({ by: z.string(), until: z.string(), approvedBy: z.string() }).nullable(),
+  /** Read-only workspace policy every member may see (G13); null without a workspace. */
+  policy: z.object({ requireMfa: z.boolean() }).nullable(),
 });
 export const JwksOut = z.object({ keys: z.array(z.record(z.string(), z.unknown())) });
 export const SupportOut = z.object({ next: z.string(), endsAt: z.string() });
