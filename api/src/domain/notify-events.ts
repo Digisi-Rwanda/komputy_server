@@ -25,3 +25,10 @@ export function channels(event: NotifyEvent, kind: NotifyKind, prefs?: { matrix:
   return { app, email: email && (URGENT.has(event) || !prefs || prefs.digest === "off") };
 }
 
+
+/** G6 compat for hrefs stored before the new UI: /admin/services → /admin/plan, /ecl/runs/<ref|id>/summary → /ecl/runs/<id>. */
+export function modernHref(href: string, runIds: ReadonlyMap<string, string> = new Map()): string {
+  if (href === "/admin/services") return "/admin/plan";
+  const m = /^\/ecl\/runs\/([^/]+)(?:\/summary)?$/.exec(href);
+  return m ? `/ecl/runs/${runIds.get(m[1]) ?? m[1]}` : href;
+}
