@@ -1117,12 +1117,14 @@ export class AuthService {
           .from(users)
           .where(eq(users.id, u.id));
         let workspace = null;
+        let policy: { requireMfa: boolean } | null = null;
         if (c.tenantId) {
           const [t] = await tx
             .select()
             .from(tenants)
             .where(eq(tenants.id, c.tenantId));
           const ents = (await entitlementsFor(tx, [t.id])).get(t.id) ?? [];
+          policy = { requireMfa: t.requireMfa };
           workspace = {
             id: t.id,
             name: t.name,
@@ -1154,6 +1156,7 @@ export class AuthService {
           suspended: Boolean(c.suspended),
           idleSignout: c.idleSignout ?? false,
           supportSession: await this.liveSupport(tx, u),
+          policy,
         };
       },
       { tenantId: null },
