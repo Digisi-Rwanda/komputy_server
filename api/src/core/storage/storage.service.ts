@@ -42,11 +42,11 @@ export class StorageService {
     return { url, key, expiresAt: new Date(Date.now() + TTL * 1000).toISOString() };
   }
 
-  presignGet(key: string, filename?: string) {
+  presignGet(key: string, filename?: string, ttl = TTL) {
     return getSignedUrl(this.signer, new GetObjectCommand({
       Bucket: this.bucket, Key: key,
       ResponseContentDisposition: filename ? `attachment; filename="${filename.replace(/["\\\r\n]/g, "_")}"` : undefined,
-    }), { expiresIn: TTL });
+    }), { expiresIn: ttl });
   }
 
   /** Multipart: create → presign each part → browser PUTs parts → complete with their ETags. */
