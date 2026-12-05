@@ -71,6 +71,7 @@ export class LeasesCloseService {
       return {
         period: key, periodStatus: p.status, started: !!c, startedBy: c?.startedBy ?? null, startedAt: iso(c?.startedAt), steps, batchId: b?.id ?? null, batchCode: b?.code ?? null, batchStatus: b?.status ?? null,
         payments: pays.map((x) => ({ id: x.id!, date: x.date!, vendor: x.vendor!, amount: x.amount!, reference: x.reference!, leaseId: x.lease_id, leaseCode: x.lease_code, expected: x.expected, match: x.match!, resolution: x.resolution, resolutionNote: x.resolution_note, resolvedBy: x.resolved_by })),
+        paymentsTotal: c ? (await rows<{ s: string }>(tx, sql`select coalesce(sum(amount), 0)::text as s from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t}`))[0].s : "0",
         issues, reconciliations: c ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
       };
     });
