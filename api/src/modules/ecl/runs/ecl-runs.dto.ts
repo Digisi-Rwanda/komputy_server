@@ -1,7 +1,7 @@
 // Zod request/response schemas for ecl/runs (owner: N2). Money/rates: use `decimal` from core/http/dto.
 import { z } from "zod";
 import { dto, isoDate } from "@/core/http/dto";
-import { RunView } from "../shared";
+import { ReconCheck, RunView } from "../shared";
 
 const kind = z
   .string()
@@ -135,7 +135,7 @@ export const Quota = z.object({
 export const RunDetail = RunView.extend({
   inputs: z.array(UploadOut),
   validation: z.array(JobOut),
-  reconciliation: z.unknown(),
+  reconciliation: z.array(ReconCheck),
   reportingPeriod: z.string().nullable(),
   description: z.string().nullable(),
   combinePdFiles: z.boolean(),
