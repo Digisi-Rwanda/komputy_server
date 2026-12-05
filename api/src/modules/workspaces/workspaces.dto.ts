@@ -35,3 +35,4 @@ export const SecurityOut = z.object({
 export const OkOut = z.object({ ok: z.boolean() });
 export const ClosingOut = z.object({ purgeOn: z.string() });
 export const AttentionOut = z.array(z.object({ id: z.string(), service: z.enum(["ecl", "leases", "workspace"]), title: z.string(), meta: z.string(), status: z.tuple([z.string(), z.string()]), age: z.string(), href: z.string(), action: z.string() }));
+export const ExportQueuedOut = z.object({ queued: z.literal(true), email: z.string() });
