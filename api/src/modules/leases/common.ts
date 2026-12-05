@@ -270,7 +270,7 @@ export const touch = (
     });
 };
 
-export const serVersion = (v: VersionRow) => ({
+export const serVersion = (v: VersionRow, names: ReadonlyMap<string, string> = new Map()) => ({
   id: v.id,
   n: v.n,
   status: v.status,
@@ -287,7 +287,7 @@ export const serVersion = (v: VersionRow) => ({
   submittedBy: v.submittedBy,
   submittedAt: iso(v.submittedAt),
   approverId: v.approverId,
-  decidedBy: v.decidedBy,
+  decidedBy: v.decidedBy ? { id: v.decidedBy, name: names.get(v.decidedBy) ?? null } : null,
   decidedAt: iso(v.decidedAt),
   comments: (v.comments as unknown[]) ?? [],
   calculated: v.calcAt
