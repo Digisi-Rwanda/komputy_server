@@ -40,6 +40,8 @@ import {
   files,
 } from "@/db/schema";
 import {
+  cancelMode,
+  reconChecks,
   COMPUTING,
   canDelete,
   canRerun,
@@ -130,7 +132,7 @@ export class EclRunsService {
       return {
         ...(await runView(tx, u.tenantId, id)),
         ...(await this.inputsAndJobs(tx, u.tenantId, id)),
-        reconciliation: run.reconciliation ?? [],
+        reconciliation: reconChecks(run.reconciliation),
         reportingPeriod: run.reportingPeriod,
         description: run.description,
         combinePdFiles: run.combinePdFiles,
@@ -508,6 +510,25 @@ export class EclRunsService {
         after: { description: `Engine ${run.engineVersion}` },
       });
       return { runId: id, status: "queued", dispatched: true };
+    });
+  }
+
+  /** N3: stop a compute. Queued: failed now. Running: engine_progress.cancel, honoured by the worker before its next stage. */
+  cancel(u: U, id: string) {
+    return this.tx.run(async (tx) => {
+      const run = await getRun(tx, u.tenantId, id, true);
+      const mode = cancelMode(run.status);
+      if (!mode) throw new AppError(409, "run_not_computing", "This run isn't computing.");
+      const cancel = { by: u.name, byId: u.id, at: new Date().toISOString() };
+      const progress = { ...((run.engineProgress as Record<string, unknown> | null) ?? {}), cancel };
+      await tenantScoped(tx, eclRuns, u.tenantId).update(
+        mode === "now"
+          ? { status: "failed", engineProgress: progress, failureStage: "queued", failureMessage: `Cancelled by ${u.name} before compute started.`, failureRef: newId(), finishedAt: new Date(), updatedAt: new Date() }
+          : { engineProgress: progress, updatedAt: new Date() },
+        eq(eclRuns.id, id),
+      );
+      await this.audit.record(tx, { action: "ecl.run.cancel", entity: "ecl.run", entityId: id, after: { mode } });
+      return { runId: id, status: mode === "now" ? "failed" : run.status, dispatched: false };
     });
   }
 
