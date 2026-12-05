@@ -1,4 +1,4 @@
-import { and, count, desc, eq, lt, notInArray, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, lt, notInArray, or } from "drizzle-orm";
 import { auditLogs, staff, users } from "@/db/schema";
 import type { Tx } from "@/core/db/db";
 import { codesInText, initials } from "../workspaces/shared";
@@ -8,7 +8,7 @@ const human = (e: string) => e.replace(/^platform\./, "").replace(/^(ecl|leases)
 // Internal bookkeeping rows never shown in the workspace log.
 const HIDDEN = new Set(["digest.sent", "trial.reminder_sent", "auth.sign_in_failed"]);
 
-export type AuditFilter = { limit: number; before?: string; service?: string; actor?: string; q?: string };
+export type AuditFilter = { limit: number; before?: string; service?: string; actor?: string; q?: string; from?: string; to?: string };
 export interface AuditRow { id: string; at: string; actor: string; initials: string; action: string; object: string; service: string; staff: boolean; actorId: string | null; requestId: string | null; ip: string | null; userAgent: string | null; before: unknown; after: unknown }
 
 /** CA8 / Activity: newest events for a workspace, both services (original dal/audit listAudit). Cursor = last row id. */
@@ -22,7 +22,7 @@ export async function listAudit(tx: Tx, tenantId: string, f: AuditFilter) {
   const filtered = Boolean(f.service || f.actor || f.q);
   const rows = await tx.select({ a: auditLogs, name: users.name, staff: staff.role }).from(auditLogs)
     .leftJoin(users, eq(users.id, auditLogs.actorId)).leftJoin(staff, eq(staff.userId, auditLogs.actorId))
-    .where(and(eq(auditLogs.tenantId, tenantId), cursor)).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(filtered ? 1000 : f.limit + 20);
+    .where(and(eq(auditLogs.tenantId, tenantId), cursor, ...range(f))).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(filtered ? 1000 : f.limit + 20);
   const out: AuditRow[] = [];
   for (const { a, name, staff: st } of rows) {
     if (HIDDEN.has(a.action)) continue;
@@ -46,9 +46,12 @@ export async function listAudit(tx: Tx, tenantId: string, f: AuditFilter) {
   }
   const items = out.slice(0, f.limit);
   // shortcut: total ignores service/actor/q filters (those run in memory), add SQL filters with the columns above.
-  const [{ n }] = await tx.select({ n: count() }).from(auditLogs).where(and(eq(auditLogs.tenantId, tenantId), notInArray(auditLogs.action, [...HIDDEN])));
+  const [{ n }] = await tx.select({ n: count() }).from(auditLogs).where(and(eq(auditLogs.tenantId, tenantId), notInArray(auditLogs.action, [...HIDDEN]), ...range(f)));
   return { items, nextCursor: out.length > f.limit ? items[items.length - 1].id : null, total: n };
 }
+
+/** from/to are inclusive ISO dates (UTC days). */
+const range = (f: AuditFilter) => [f.from ? gte(auditLogs.createdAt, new Date(`${f.from}T00:00:00Z`)) : undefined, f.to ? lt(auditLogs.createdAt, new Date(Date.parse(`${f.to}T00:00:00Z`) + 864e5)) : undefined];
 
 /** Never return a raw IP: prefer the stored hash, else a masked address. */
 const maskIp = (h: string | null, ip: string | null) => (h ? `${h.slice(0, 4)}…${h.slice(-3)}` : ip ? ip.replace(/[\d a-f]+$/i, "x") : null);
