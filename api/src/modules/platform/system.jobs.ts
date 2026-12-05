@@ -169,7 +169,7 @@ export class SystemJobs {
             kind: "access",
             title: `Your ${name} trial ended`,
             body: "Your data stays available view only. Request full access to keep working.",
-            href: "/admin/services",
+            href: "/admin/plan",
             action: "Request access",
           },
           this.env.APP_URL,
@@ -228,7 +228,7 @@ export class SystemJobs {
           {
             kind: "access",
             title: `Your ${name} trial ends in ${days} day${days === 1 ? "" : "s"}`,
-            href: "/admin/services",
+            href: "/admin/plan",
             action: "Request access",
             body: `The ${name} trial for ${tenant} ends on ${e.trialEndsAt!.toISOString().slice(0, 10)}. Your data stays available view only after the trial.`,
           },
