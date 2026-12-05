@@ -471,6 +471,7 @@ export class LeasesRegisterService {
 
   private async serialize(tx: Tx, t: string, l: LeaseRow, vs: VersionRow[]) {
     const docs = await docsOf(tx, t, [l.id]);
+    const names = await nameMap(tx, t);
     const [cp] = l.counterpartyId
       ? await tenantScoped(tx, leaseCounterparties, t).select(
           eq(leaseCounterparties.id, l.counterpartyId),
@@ -494,7 +495,7 @@ export class LeasesRegisterService {
       contractEndDate: l.contractEndDate ? String(l.contractEndDate) : null,
       status: registerStatus(vs.map(vlike), today()),
       exempt: isExempt(chainOf(vs)[0] ?? vs[0]),
-      versions: vs.map(serVersion),
+      versions: vs.map((v) => serVersion(v, names)),
       docs: docs.map(serDoc),
       wizardStep: l.wizardStep,
       createdAt: iso(l.createdAt),
@@ -508,9 +509,10 @@ export class LeasesRegisterService {
 
   versions(u: SessionUser, leaseId: string) {
     const t = tid(u);
-    return this.tx.run(async (tx) =>
-      (await loadLease(tx, t, leaseId)).vs.map(serVersion),
-    );
+    return this.tx.run(async (tx) => {
+      const names = await nameMap(tx, t);
+      return (await loadLease(tx, t, leaseId)).vs.map((v) => serVersion(v, names));
+    });
   }
 
   update(u: SessionUser, leaseId: string, b: PatchDto) {
