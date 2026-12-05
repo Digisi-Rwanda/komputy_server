@@ -1,5 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Injectable } from "@nestjs/common";
-import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { AuditService } from "@/core/db/audit";
 import type { Tx } from "@/core/db/db";
@@ -8,11 +10,13 @@ import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import { AppError, badRequest, notFound } from "@/core/http/errors";
 import { StorageService } from "@/core/storage/storage.service";
-import { eclCollateralTypes, eclSegments, eclTemplates, eclThresholds, files } from "@/db/schema";
+import { eclCollateralTypes, eclSegments, eclTemplates, eclThresholds, files, users } from "@/db/schema";
 import { THRESHOLDS } from "@/domain/ecl";
 import { DEFAULTS_KIND, rows, type WsUser } from "../shared";
 import type { CreateCollateral, CreateSegment, Defaults, Thresholds, UpdateCollateral, UpdateSegment } from "./ecl-setup.dto";
 
+// dist (build copies them), src under tsx, or src from the api root (tsup --watch drops copied assets on rebuild).
+const templateFile = (name: string) => [join(__dirname, "ecl-template-assets"), join(__dirname, "assets"), join(process.cwd(), "src/modules/ecl/setup/assets")].map((d) => join(d, name)).find((f) => existsSync(f));
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const taken = (what: string, names: string[]) => new AppError(409, `${what}_name_taken`, names.length > 1 ? `Already exist: ${names.sort().join(", ")}` : `A ${what.replace("_", " ")} named '${names[0]}' already exists in this workspace.`, { name: "Name taken" });
 const segCode = (name: string) => name.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_").slice(0, 20);
@@ -158,14 +162,24 @@ export class EclSetupService {
     const row = await this.thresholdRow(tx, tenantId);
     const values = Object.fromEntries(THRESHOLDS.map((d) => [d.key, String(row[d.key])]));
     const defaults = Object.fromEntries(THRESHOLDS.map((d) => [d.key, d.def]));
-    return { values, defaults, rows: THRESHOLDS.map((d) => ({ ...d, value: values[d.key], def: d.def })), updatedAt: row.updatedAt.toISOString() };
+    const old = await tenantScoped(tx, eclThresholds, tenantId).select(isNotNull(eclThresholds.deletedAt)).orderBy(desc(eclThresholds.version)).limit(10);
+    const ids = [row, ...old].map((r) => r.changedByUserId).filter((x): x is string => !!x);
+    const by = ids.length ? await tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids)) : [];
+    const who = (id: string | null) => by.find((b) => b.id === id)?.name ?? null;
+    const stamp = (r: typeof row) => ({ version: r.version, changedBy: who(r.changedByUserId), changedAt: r.updatedAt.toISOString() });
+    return {
+      values, defaults, rows: THRESHOLDS.map((d) => ({ ...d, value: values[d.key], def: d.def })), updatedAt: row.updatedAt.toISOString(), ...stamp(row),
+      history: old.map((r) => ({ ...stamp(r), values: Object.fromEntries(THRESHOLDS.map((d) => [d.key, String(r[d.key])])) })),
+    };
   }
 
   putThresholds(u: WsUser, b: z.infer<typeof Thresholds>) {
     return this.tx.run(async (tx) => {
       const row = await this.thresholdRow(tx, u.tenantId);
       const before = Object.fromEntries(THRESHOLDS.map((d) => [d.key, String(row[d.key])]));
-      await tenantScoped(tx, eclThresholds, u.tenantId).update({ ...b, updatedAt: new Date() }, eq(eclThresholds.id, row.id));
+      // G2: a new version per change; the old row stays as history (soft-deleted, so the one-live-row index holds).
+      await tenantScoped(tx, eclThresholds, u.tenantId).update({ deletedAt: new Date() }, eq(eclThresholds.id, row.id));
+      await tenantScoped(tx, eclThresholds, u.tenantId).insert({ id: newId(), ...b, version: row.version + 1, changedByUserId: u.id });
       await this.audit.record(tx, { action: "ecl.setup.thresholds_change", entity: "ecl.thresholds", entityId: row.id, before, after: b });
       return this.thresholdsIn(tx, u.tenantId);
     });
@@ -186,8 +200,13 @@ export class EclSetupService {
       if (!["PD", "LGD", "EAD"].includes(k)) throw badRequest("Template kind must be PD, LGD, or EAD.");
       const [t] = await tenantScoped(tx, eclTemplates, u.tenantId).select(and(eq(eclTemplates.kind, k), eq(eclTemplates.isDefault, true), isNull(eclTemplates.deletedAt)));
       const [f] = t?.fileId ? await tx.select().from(files).where(and(eq(files.id, t.fileId), eq(files.status, "uploaded"))) : [];
-      if (!f) throw new AppError(404, "template_not_found", `Template ${k} not found.`);
-      return { url: await this.storage.presignGet(f.key, `ECL_${k}_template.xlsx`), expiresAt: new Date(Date.now() + 300_000).toISOString() };
+      const name = `ECL_${k}_template.xlsx`;
+      // G3: no workspace template → the built-in one (sample headers + one example row), mirrored to storage on first use.
+      const key = f?.key ?? `templates/ecl/${name}`;
+      const file = templateFile(name);
+      if (!f && !file) throw new AppError(404, "template_not_found", `Template ${k} not found.`);
+      if (!f && !(await this.storage.head(key))) await this.storage.put(key, readFileSync(file!), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      return { url: await this.storage.presignGet(key, name), expiresAt: new Date(Date.now() + 300_000).toISOString() };
     });
   }
 
