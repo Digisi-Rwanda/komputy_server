@@ -79,8 +79,20 @@ async def stage_update(conn: AsyncConnection, run_id: str, stage: str, stage_dat
     await conn.execute(text(sql), params)
 
 
+def cancel_reason(progress: Any, stage: str) -> str | None:
+    """Message for a cancel the API flagged in engine_progress.cancel ({by, at}); None when not cancelled."""
+    c = progress.get("cancel") if isinstance(progress, dict) else None
+    if not c:
+        return None
+    return f"Cancelled by {c.get('by') or 'a user'} before the {stage} stage."
+
+
 async def _stage(tenant_id: str, run_id: str, stage: str, data: dict[str, Any], pct: float, **run_values: Any) -> None:
     async with tenant_tx(tenant_id) as conn:
+        if data["status"] == "running":  # between stages: honour POST /compute/cancel
+            progress = (await conn.execute(text("SELECT engine_progress FROM ecl_runs WHERE id = :id"), {"id": run_id})).scalar()
+            if reason := cancel_reason(progress, stage):
+                raise UserFacingError("EC-CANCEL", reason)
         await stage_update(conn, run_id, stage, data, **run_values)
     await publish(tenant_id, "ecl.run.progress", {"runId": run_id, "stage": stage, "status": data["status"], "pct": pct})
 
@@ -259,7 +271,7 @@ async def compute(payload: EclComputePayload, ctx: JobContext) -> dict[str, Any]
             preview = intermediates.get("preview")
             if preview is not None:
                 await persist.persist_pd_observation(conn, run_id=rid, tenant_id=t, preview=preview)
-            await persist.insert_lgd(conn, rid, t, lgd_output)
+            await persist.insert_lgd(conn, rid, t, lgd_output, prepared.parameters)
             await persist.insert_ead(conn, rid, t, ecl.rows)
             await persist.insert_summaries(conn, rid, t, ecl.loan_summary)
             await persist.insert_exceptions(conn, rid, t, ecl.exceptions)
