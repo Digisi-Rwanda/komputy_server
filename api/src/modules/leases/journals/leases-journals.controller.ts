@@ -23,6 +23,6 @@ export class LeasesJournalsController {
   export(@Param("code") code: string, @CurrentUser() u: SessionUser) { return this.svc.export(u, code); }
 
   @Post(":code/post")
-  @Route({ auth: "user", permission: "leases.post", out: OkOut })
+  @Route({ auth: "user", permission: "leases.post", stepUp: true, out: OkOut })
   post(@Param("code") code: string, @Body() b: PostDto, @CurrentUser() u: SessionUser) { return this.svc.post(u, code, b.erpRef); }
 }
