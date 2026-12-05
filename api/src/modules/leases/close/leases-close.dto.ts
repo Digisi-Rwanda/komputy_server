@@ -16,7 +16,7 @@ const Recon = z.object({ id: z.string(), label: z.string(), books: decimal, gl: 
 export const PeriodsOut = z.array(z.object({ key: z.string(), status: z.string(), lockedBy: z.string().nullable(), lockedAt: z.string().nullable(), reopenLog: z.unknown(), closeStarted: z.boolean(), batchCode: z.string().nullable() }));
 export const CloseOut = z.object({
   period: z.string(), periodStatus: z.string(), started: z.boolean(), startedBy: z.string().nullable(), startedAt: z.string().nullable(),
-  steps: z.array(Step), batchId: z.string().nullable(), batchCode: z.string().nullable(), batchStatus: z.string().nullable(), payments: z.array(Payment),
+  steps: z.array(Step), batchId: z.string().nullable(), batchCode: z.string().nullable(), batchStatus: z.string().nullable(), payments: z.array(Payment), paymentsTotal: decimal,
   issues: z.record(z.string(), z.object({ errors: z.array(z.string()), warnings: z.array(z.string()) })), reconciliations: z.array(Recon), sourceChecksum: z.string(),
 });
 export const OkOut = z.object({ ok: z.literal(true) });
