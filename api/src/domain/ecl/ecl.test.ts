@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  cancelMode,
+  pdFlag,
+  reconChecks,
   computeDecision,
   quotaRefusal,
   reviewRefusal,
@@ -69,5 +72,35 @@ describe("ecl domain", () => {
     expect(reviewRefusal("resubmit", "needs_review", "u1", "u1")).toMatchObject(
       { code: "invalid_state" },
     );
+  });
+});
+
+describe("cancelMode (N3)", () => {
+  it("fails a queued run now, flags a running one, refuses anything else", () => {
+    expect(cancelMode("queued")).toBe("now");
+    for (const s of ["computing", "pd_running", "lgd_running", "ead_running"]) expect(cancelMode(s)).toBe("flag");
+    for (const s of ["draft", "needs_review", "failed", "signed_off"]) expect(cancelMode(s)).toBeNull();
+  });
+});
+
+describe("reconChecks (C1)", () => {
+  it("maps engine and seeded rows to one shape", () => {
+    const [e, l] = reconChecks([
+      { name: "Loan count", expected: 60, actual: 60, difference: 0, passed: true, detail: "rows = loans" },
+      { title: "Outstanding", passed: false, formula: "a = b", detail: [["Input", "1"]] },
+    ]);
+    expect(e).toEqual({ name: "Loan count", passed: true, expected: 60, actual: 60, difference: 0, detail: "rows = loans", formula: null, rows: [] });
+    expect(l).toEqual({ name: "Outstanding", passed: false, expected: null, actual: null, difference: null, detail: null, formula: "a = b", rows: [["Input", "1"]] });
+    expect(reconChecks(null)).toEqual([]);
+  });
+});
+
+describe("pdFlag (N4)", () => {
+  it("flags off-book and no-cure transitions", () => {
+    expect(pdFlag(1, "offbooks")).toBe("EC-17");
+    expect(pdFlag(2, 3)).toBe("EC-16");
+    expect(pdFlag(3, 3)).toBe("EC-16");
+    expect(pdFlag(2, 1)).toBeNull();
+    expect(pdFlag(1, 2)).toBeNull();
   });
 });
