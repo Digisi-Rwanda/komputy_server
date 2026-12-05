@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
-import { and, desc, eq, ne } from "drizzle-orm";
-import { accessRequests, tenants, users } from "@/db/schema";
+import { and, count, desc, eq, ne } from "drizzle-orm";
+import { accessRequests, entitlements, invitations, tenantMemberships, tenants, users } from "@/db/schema";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { ago } from "../workspaces/shared";
@@ -16,6 +16,19 @@ export class EntitlementsService {
 
   async list(u: SessionUser) {
     return this.tx.run(async (tx) => (await entitlementsFor(tx, [u.tenantId!])).get(u.tenantId!) ?? []);
+  }
+
+  async seats(u: SessionUser) {
+    return this.tx.run(async (tx) => {
+      const t = u.tenantId!;
+      const [[{ n }], [{ i }], ents] = await Promise.all([
+        tx.select({ n: count() }).from(tenantMemberships).where(eq(tenantMemberships.tenantId, t)),
+        tx.select({ i: count() }).from(invitations).where(and(eq(invitations.tenantId, t), eq(invitations.status, "pending"))),
+        tx.select({ limits: entitlements.limits }).from(entitlements).where(eq(entitlements.tenantId, t)),
+      ]);
+      const caps = ents.map((e) => (e.limits as Record<string, number> | null)?.seats).filter((x): x is number => typeof x === "number");
+      return { used: n, invited: i, limit: caps.length ? Math.max(...caps) : null };
+    });
   }
 
   /** CA4 page: cards, services not enabled, request history, account manager. */
