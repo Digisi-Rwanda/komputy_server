@@ -1016,3 +1016,41 @@ function schedule() {
     };
   });
 }
+
+/**
+ * Data for the walkthrough screens on Kivu's fully seeded run (Q3 2026 provisioning), added to existing seeds without
+ * touching other rows: per-loan LGD detail (collateral that ties to each loan's LGD: LGW = LGD / (1 − cure)) and a PD
+ * observation snapshot (three months of staging per loan). Idempotent: only fills what's missing.
+ */
+export async function seedWalkthroughs(db: Db) {
+  await db.transaction(async (tx) => {
+    const [run] = (await tx.execute(sql`select id from ecl_runs where tenant_id = 'ws_kivu' and name = 'Q3 2026 provisioning' and deleted_at is null limit 1`)) as unknown as { id: string }[];
+    if (!run) return console.log("seed walkthroughs: Kivu Q3 run missing, skipped");
+    const types = (await tx.execute(sql`select name, haircut::float8 as h, time_to_realize as m from ecl_collateral_types where tenant_id = 'ws_kivu' and deleted_at is null and is_active order by haircut`)) as unknown as { name: string; h: number; m: number }[];
+    const eir = 0.125, cure = 0.0388;
+    // shortcut: demo collateral computed in JS floats then fixed to 6 dp; real detail comes from the engine (persist.lgd_detail).
+    let n = 0;
+    for (const [i, [id, , , , out, ead, , lgd]] of LOANS.entries()) {
+      const t = types[i % Math.max(1, types.length)];
+      const lgw = Math.min(1, Number(lgd) / (1 - cure));
+      const dc = i % 4 === 3 || !t ? 0 : Number(ead) * (1 - lgw); // every 4th loan unsecured
+      const factor = t ? (1 - t.h / 100) * (1 + eir) ** -(t.m / 12) : 0;
+      const value = factor ? dc / factor : 0;
+      const detail = { outstanding: out, customerExposure: out, proportion: "1", collateral: t && dc ? [{ type: t.name, value: value.toFixed(6), allocated: value.toFixed(6), haircut: String(t.h / 100), years: String(t.m / 12), factor: factor.toFixed(10), discounted: dc.toFixed(6) }] : [] };
+      const r = (await tx.execute(sql`update ecl_lgd_results set detail = ${JSON.stringify(detail)}::jsonb, sum_discounted_collat = ${dc.toFixed(6)}::numeric
+        where run_id = ${run.id} and loan_id = ${id} and detail is null returning loan_id`)) as unknown as unknown[];
+      if (r.length) await tx.execute(sql`update ecl_loan_summaries set discounted_collateral = ${dc.toFixed(6)}::numeric where run_id = ${run.id} and loan_id = ${id}`);
+      n += r.length;
+    }
+    const months = [["Jul 2026", "2026-07"], ["Aug 2026", "2026-08"], ["Sep 2026", "2026-09"]];
+    const loans = LOANS.flatMap(([id, , seg, stage], i) => months.map(([label, key], k) => {
+      const from = k === 0 ? (stage === 1 ? 1 : stage - 1) : stage;
+      const to = k === 1 && i % 5 === 4 ? "offbooks" : stage; // every 5th loan leaves the book in August
+      return { loan_id: id, segment: seg, reporting_month: label, reporting_month_key: key, staging: from, next_staging: to, is_final_month: k === 2 };
+    }));
+    const snap = (await tx.execute(sql`insert into ecl_pd_observation_snapshots (id, run_id, tenant_id, engine_version, payload)
+      values (${run.id.slice(0, 12) + "PDSNAP000000"}, ${run.id}, 'ws_kivu', 'v1.0.0', ${JSON.stringify({ loans, segments: [], engine_version: "v1.0.0" })}::jsonb)
+      on conflict (run_id) do nothing returning id`)) as unknown as unknown[];
+    console.log(`seed walkthroughs: ${n} LGD details, ${snap.length} PD snapshot`);
+  });
+}
