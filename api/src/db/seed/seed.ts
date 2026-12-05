@@ -25,7 +25,7 @@ import { GENESIS, linkHash } from "@/core/db/audit";
 import type { Db, Tx } from "@/core/db/db";
 import { TotpService } from "@/core/auth/totp";
 import type { Env } from "@/core/config/env";
-import { seedEcl } from "./ecl";
+import { seedEcl, seedWalkthroughs } from "./ecl";
 import { seedLeases } from "./leases";
 import { seedPlatform } from "./platform";
 
@@ -874,6 +874,7 @@ export async function seed(db: Db) {
     await auditTrail(tx);
   });
   await seedEcl(db);
+  await seedWalkthroughs(db);
   await seedLeases(db);
   await seedPlatform(db);
   const n = await db.transaction((tx) => credentials(tx));
