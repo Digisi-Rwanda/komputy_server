@@ -12,6 +12,7 @@ import { principalOf } from "@/core/auth/principal";
 import { NotificationsService } from "../notifications/notifications.service";
 import { bumpAuthz, link, membershipIn, refuse, remainingAdmins } from "../workspaces/shared";
 import { listMembers } from "./members.read";
+import { revokeUserSessions } from "../platform/platform.notify";
 
 const svcName = (s: string) => (s === "ecl" ? "ECL" : "Leases");
 const svcLong = (s: string) => (s === "ecl" ? "Expected Credit Loss" : "Lease Accounting");
@@ -99,6 +100,22 @@ export class MembersService {
     });
   }
 
+  /** N7: an admin removes another member's authenticator (lost phone); they enrol again at next sign in. Sessions revoked, member emailed, audited. */
+  async resetMfa(u: SessionUser, membershipId: string) {
+    return this.tx.run(async (tx) => {
+      const m = await membershipIn(tx, u.tenantId!, membershipId);
+      if (m.userId === u.id) throw refuse("Reset your own authenticator from your account security page.", "self");
+      if (m.workspaceRole === "owner" && u.workspaceRole !== "owner") throw refuse("Only the owner can reset the owner's authenticator.", "owner_protected");
+      const [usr] = await tx.select({ email: users.email, name: users.name }).from(users).where(eq(users.id, m.userId));
+      const removed = await tx.delete(twoFactor).where(eq(twoFactor.userId, m.userId)).returning({ id: twoFactor.id });
+      if (!removed.length) throw refuse("This member hasn't set up two factor authentication.", "mfa_not_enabled");
+      await revokeUserSessions(tx, m.userId, "mfa_reset");
+      await this.mail.queue(tx, { to: usr!.email, template: "auth.security", data: { subject: "Your two-factor authentication was reset", message: `${u.name}, an administrator of your workspace, reset your authenticator. Set it up again the next time you sign in.`, url: link("/account/security") } });
+      await this.audit.record(tx, { action: "member.mfa_reset", entity: "membership", entityId: m.id, after: { userId: m.userId } });
+      return { ok: true };
+    });
+  }
+
   /** CA2 "Require MFA": reminder email; the hard rule is the workspace policy (CA7). */
   async remindMfa(u: SessionUser, membershipIds: string[]) {
     return this.tx.run(async (tx) => {
@@ -130,7 +147,7 @@ export class MembersService {
         await this.mail.queue(tx, { to: email, template: "auth.invite", data: { inviter: u.name, workspace: t.name, message: b.message, url: link(`/invite/${id}`) } });
       }
       await this.audit.record(tx, { action: "member.invited", entity: "workspace", entityId: u.tenantId, after: { emails: fresh.join(", "), workspaceRole: b.workspaceRole, roles: b.roles } });
-      return { sent: fresh.length, skipped: emails.length - fresh.length };
+      return { sent: fresh.length, skipped: emails.filter((e) => !fresh.includes(e)).map((email) => ({ email, reason: "already_member" as const })) };
     });
   }
 
