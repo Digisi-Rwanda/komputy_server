@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
-import { accounts, sessions, tenants, twoFactor, users, verificationTokens } from "@/db/schema";
+import { and, desc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
+import { accounts, auditLogs, sessions, tenants, twoFactor, users, verificationTokens } from "@/db/schema";
 import { TokenService } from "@/core/auth/tokens";
 import { TotpService } from "@/core/auth/totp";
 import { AuditService } from "@/core/db/audit";
@@ -14,6 +14,12 @@ import { isEmail } from "@/domain/auth/password";
 import { AuthService } from "../auth/auth.service";
 import { ago, link, refuse, validImage } from "../workspaces/shared";
 import type { ProfileDto } from "./account.dto";
+
+const SECURITY_EVENTS: Record<string, string> = {
+  "auth.signed_in": "Signed in", "auth.sign_in_failed": "Failed sign in", "account.password_changed": "Password changed", "account.password_reset": "Password reset",
+  "account.mfa_enabled": "Two factor turned on", "account.mfa_disabled": "Two factor turned off", "account.backup_codes_regenerated": "Backup codes regenerated",
+  "account.session_revoked": "Signed out a session", "account.sessions_revoked": "Signed out other sessions", "account.email_changed": "Email changed", "member.mfa_reset": "Two factor reset by an admin",
+};
 
 const device = (ua: string | null) => {
   const u = ua ?? "";
@@ -165,7 +171,16 @@ export class AccountService {
   /** NA4: live sessions (no tokens leave the server). */
   async sessions(u: SessionUser) {
     const rows = await this.tx.run((tx) => tx.select().from(sessions).where(and(eq(sessions.userId, u.id), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()))).orderBy(desc(sessions.updatedAt)), { tenantId: null });
-    return rows.map((s) => ({ id: s.id, ...device(s.userAgent), current: s.id === u.sid, lastSeen: s.id === u.sid ? "This device" : ago(s.lastActiveAt) }));
+    return rows.map((s) => ({ id: s.id, ...device(s.userAgent), current: s.id === u.sid, lastSeen: s.id === u.sid ? "This device" : ago(s.lastActiveAt), ip: s.ipAddress, location: null }));
+  }
+
+  /** G11: my own sign in, MFA, password and session events from the audit log, newest first, cursor = last id. */
+  async securityEvents(u: SessionUser, limit: number, cursor?: string) {
+    const list = await this.tx.run((tx) => tx.select().from(auditLogs)
+      .where(and(or(eq(auditLogs.actorId, u.id), eq(auditLogs.resourceId, u.id)), inArray(auditLogs.action, Object.keys(SECURITY_EVENTS)), cursor ? lt(auditLogs.id, cursor) : undefined))
+      .orderBy(desc(auditLogs.id)).limit(limit + 1), { tenantId: null });
+    const items = list.slice(0, limit).map((a) => ({ id: a.id, at: a.createdAt.toISOString(), action: a.action, label: SECURITY_EVENTS[a.action] ?? a.action, ip: a.ipAddress, userAgent: a.userAgent }));
+    return { items, nextCursor: list.length > limit ? items[items.length - 1].id : null };
   }
 
   async revokeSession(u: SessionUser, id: string) {
