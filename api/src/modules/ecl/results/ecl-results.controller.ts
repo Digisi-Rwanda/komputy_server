@@ -3,9 +3,9 @@ import { z } from "zod";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
-import { RunView, ws } from "../shared";
+import { ReconCheck, RunView, ws } from "../shared";
 import {
-  AuditRow, CompareQueryDto, Comparison, Dashboard, ExceptionPage, ExceptionsQueryDto, Explorer, ExplorerQueryDto, Input, LoanDetail, LoanPage,
+  AuditRow, CompareQueryDto, TrendQueryDto, EadLoan, LgdLoan, LgdLoanPage, LgdLoansQueryDto, PdHistory, PdHistoryQueryDto, Comparison, Dashboard, ExceptionPage, ExceptionsQueryDto, Explorer, ExplorerQueryDto, Input, LoanDetail, LoanPage,
   LoansQueryDto, Methodology, MovementStep, Output, PdMatrix, PdMatrixQueryDto, SegmentRow, Summary, TrendPoint,
 } from "./ecl-results.dto";
 import { EclResultsService } from "./ecl-results.service";
@@ -21,7 +21,7 @@ export class EclResultsController {
 
   @Get("trend")
   @Route({ auth: "user", permission: "ecl.view", out: z.array(TrendPoint) })
-  trend(@CurrentUser() u: SessionUser) { return this.svc.trend(ws(u)); }
+  trend(@Query() q: TrendQueryDto, @CurrentUser() u: SessionUser) { return this.svc.trend(ws(u), q.months); }
 
   @Get("compare")
   @Route({ auth: "user", permission: "ecl.view", out: Comparison })
@@ -47,12 +47,28 @@ export class EclResultsController {
   @Route({ auth: "user", permission: "ecl.view", out: LoanDetail })
   loan(@Param("id") id: string, @Param("loanId") loanId: string, @CurrentUser() u: SessionUser) { return this.svc.loan(ws(u), id, loanId); }
 
+  @Get("runs/:id/lgd/loans")
+  @Route({ auth: "user", permission: "ecl.view", out: LgdLoanPage })
+  lgdLoans(@Param("id") id: string, @Query() q: LgdLoansQueryDto, @CurrentUser() u: SessionUser) { return this.svc.lgdLoans(ws(u), id, q); }
+
+  @Get("runs/:id/lgd/loans/:loanId")
+  @Route({ auth: "user", permission: "ecl.view", out: LgdLoan })
+  lgdLoan(@Param("id") id: string, @Param("loanId") loanId: string, @CurrentUser() u: SessionUser) { return this.svc.lgdLoan(ws(u), id, loanId); }
+
+  @Get("runs/:id/ead/loans/:loanId")
+  @Route({ auth: "user", permission: "ecl.view", out: EadLoan })
+  eadLoan(@Param("id") id: string, @Param("loanId") loanId: string, @CurrentUser() u: SessionUser) { return this.svc.eadLoan(ws(u), id, loanId); }
+
+  @Get("runs/:id/segments/:segment/pd-history")
+  @Route({ auth: "user", permission: "ecl.view", out: PdHistory })
+  pdHistory(@Param("id") id: string, @Param("segment") segment: string, @Query() q: PdHistoryQueryDto, @CurrentUser() u: SessionUser) { return this.svc.pdHistory(ws(u), id, segment, q); }
+
   @Get("runs/:id/exceptions")
   @Route({ auth: "user", permission: "ecl.view", out: ExceptionPage })
   exceptions(@Param("id") id: string, @Query() q: ExceptionsQueryDto, @CurrentUser() u: SessionUser) { return this.svc.exceptions(ws(u), id, q); }
 
   @Get("runs/:id/reconciliation")
-  @Route({ auth: "user", permission: "ecl.view", out: z.unknown() })
+  @Route({ auth: "user", permission: "ecl.view", out: z.array(ReconCheck) })
   reconciliation(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.reconciliation(ws(u), id); }
 
   @Get("runs/:id/inputs")
