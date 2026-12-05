@@ -19,4 +19,4 @@ export const MemberOut = z.object({
 export const MembersOut = z.array(MemberOut);
 export const OkOut = z.object({ ok: z.boolean() });
 export const SentOut = z.object({ sent: z.number() });
-export const InvitedOut = z.object({ sent: z.number(), skipped: z.number() });
+export const InvitedOut = z.object({ sent: z.number(), skipped: z.array(z.object({ email: z.string(), reason: z.enum(["already_member"]) })) });
