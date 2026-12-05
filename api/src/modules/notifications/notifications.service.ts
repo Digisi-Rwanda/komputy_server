@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
-import { memberServiceRoles, notificationPreferences, tenantMemberships, userNotifications, users } from "@/db/schema";
+import { eclRuns, memberServiceRoles, notificationPreferences, tenantMemberships, userNotifications, users } from "@/db/schema";
 import type { Tx } from "@/core/db/db";
 import { newId } from "@/core/db/ids";
 import { TxService } from "@/core/db/tx";
@@ -9,6 +9,7 @@ import type { MessageProps } from "@/core/mail/templates";
 import { RealtimeService } from "@/core/realtime/realtime.service";
 import { channels, type NotifyEvent, type NotifyKind as Kind } from "@/domain/notify-events";
 import { refuse } from "../workspaces/shared";
+import { modernHref } from "@/domain/notify-events";
 
 export interface Notice { event: NotifyEvent; kind: Kind; tenantId: string; title: string; body: string; href?: string; action?: string; email?: { subject: string; message: MessageProps } }
 const KINDS = new Set<Kind>(["runs", "leases", "access", "workspace", "security"]);
@@ -75,8 +76,11 @@ export class NotificationsService {
         tx.select({ muted: notificationPreferences.mutedKinds }).from(notificationPreferences).where(eq(notificationPreferences.userId, userId)),
         tx.select({ n: sql<number>`count(*)::int` }).from(userNotifications).where(and(eq(userNotifications.userId, userId), eq(userNotifications.tenantId, tenantId), eq(userNotifications.isRead, false))),
       ]);
+      // Stored rows from before the new UI may carry RUN-xxxx refs: resolve them to run ids once per page.
+      const refs = [...new Set(rows.map((r) => /^\/ecl\/runs\/(RUN-\d+)/.exec(r.href ?? "")?.[1]).filter((x): x is string => !!x))];
+      const ids = new Map(refs.length ? (await tx.select({ ref: eclRuns.ref, id: eclRuns.id }).from(eclRuns).where(and(eq(eclRuns.tenantId, tenantId), inArray(eclRuns.ref, refs)))).map((x) => [x.ref!, x.id] as const) : []);
       return {
-        items: rows.map((r) => ({ id: r.id, kind: KINDS.has(r.kind as Kind) ? (r.kind as Kind) : "workspace", title: r.title, meta: r.body, at: r.createdAt.toISOString(), read: r.isRead, action: r.action ?? undefined, href: r.href ?? undefined })),
+        items: rows.map((r) => ({ id: r.id, kind: KINDS.has(r.kind as Kind) ? (r.kind as Kind) : "workspace", title: r.title, meta: r.body, at: r.createdAt.toISOString(), read: r.isRead, action: r.action ?? undefined, href: r.href ? modernHref(r.href, ids) : undefined })),
         muted: (prefs?.muted ?? []) as Kind[], unread: n,
       };
     });
