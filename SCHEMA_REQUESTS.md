@@ -20,3 +20,5 @@ Code works without these today (shortcuts marked in code); each one removes a sh
    query = regexp_replace(...)` is optional; the code can read both. N3 then filters `user_id = me or shared`.
 
 **Applied** (migration `0006_n3_saved_view_shared`): N3 1 `lease_saved_views.shared boolean not null default false` (no backfill; code reads both).
+
+**Applied by agent F:** `0008_ecl_lgd_detail` (`ecl_lgd_results.detail jsonb`), `0009_ecl_exports_thresholds_version` (`ecl_exports` table; `ecl_thresholds.version`, `changed_by_user_id`). `ecl_exports` has no RLS policy (like files/outbox); every query filters tenant_id.
