@@ -12,7 +12,7 @@ export default defineConfig({
   clean: true,
   external: ["@node-rs/argon2"],
   // dist/migrate.js reads dist/migrations, so a deploy needs only dist + node_modules.
-  onSuccess: async () => { cpSync("src/db/migrations", "dist/migrations", { recursive: true }); cpSync("src/modules/leases/intake/assets", "dist/intake-assets", { recursive: true }); },
+  onSuccess: async () => { cpSync("src/db/migrations", "dist/migrations", { recursive: true }); cpSync("src/modules/leases/intake/assets", "dist/intake-assets", { recursive: true }); cpSync("src/modules/ecl/setup/assets", "dist/ecl-template-assets", { recursive: true }); },
   esbuildOptions(o) {
     o.alias = { "@": fileURLToPath(new URL("./src", import.meta.url)) };
   },
