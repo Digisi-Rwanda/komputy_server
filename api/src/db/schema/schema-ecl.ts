@@ -73,6 +73,9 @@ export const eclThresholds = pgTable(
     cureRateMin: numeric("cure_rate_min", { precision: 6, scale: 4 }).default("0.02").notNull(),
     cureRateMax: numeric("cure_rate_max", { precision: 6, scale: 4 }).default("0.9").notNull(),
     offbooksAbsBand: numeric("offbooks_abs_band", { precision: 6, scale: 4 }).default("0.1").notNull(),
+    /** Each PUT soft-deletes the live row and inserts version + 1 (history = deleted rows). */
+    version: integer("version").default(1).notNull(),
+    changedByUserId: varchar("changed_by_user_id", { length: 26 }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     deletedAt: tz("deleted_at"),
@@ -277,6 +280,8 @@ export const eclLgdResults = pgTable(
     customerId: text("customer_id").notNull(),
     eir: numeric("eir", { precision: 10, scale: 8 }).notNull(),
     sumDiscountedCollat: numeric("sum_discounted_collat", { precision: 20, scale: 6 }).notNull(),
+    /** Step 1 walkthrough per loan (exposure, proportion, per collateral type: value, allocated, haircut, years, factor, discounted); null before 0008. */
+    detail: jsonb("detail"),
   },
   (t) => [
     index("ecl_lgd_results_run_idx").on(t.runId),
@@ -356,4 +361,23 @@ export const eclOutputArtifacts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("ecl_output_artifacts_run_idx").on(t.runId), index("ecl_output_artifacts_tenant_idx").on(t.tenantId)],
+);
+
+/** One row per report/bundle request (id = outbox id, BullMQ job `ob_<id>`); status settles from the job when the list is read. */
+export const eclExports = pgTable(
+  "ecl_exports",
+  {
+    id: id(),
+    tenantId: tenantId(),
+    runId: varchar("run_id", { length: 26 }).notNull(),
+    kind: text("kind").notNull(),
+    format: varchar("format", { length: 8 }),
+    status: varchar("status", { length: 16 }).default("pending").notNull(), // pending | ready | failed
+    fileId: varchar("file_id", { length: 26 }),
+    error: text("error"),
+    requestedBy: varchar("requested_by", { length: 26 }).notNull(),
+    createdAt: createdAt(),
+    finishedAt: tz("finished_at"),
+  },
+  (t) => [index("ecl_exports_tenant_created_idx").on(t.tenantId, t.createdAt)],
 );
