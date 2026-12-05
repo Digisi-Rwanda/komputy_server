@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Res } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
@@ -6,7 +6,7 @@ import { RawResponse } from "@/core/http/envelope";
 import { notFound } from "@/core/http/errors";
 import { Route } from "@/core/http/route";
 import {
-  AccountOut, AppearanceDto, AppearanceOut, CodeDto, CodesOut, EmailChangeDto, MfaSetupOut, OkOut, PasswordChangeDto, PasswordDto, PhotoDto, PhotoOut, ProfileDto, SessionsOut,
+  AccountOut, AppearanceDto, AppearanceOut, CodeDto, CodesOut, EmailChangeDto, MfaSetupOut, OkOut, PasswordChangeDto, PasswordDto, PhotoDto, PhotoOut, ProfileDto, SecurityEventsOut, SecurityEventsQueryDto, SessionsOut,
 } from "./account.dto";
 import { AccountService } from "./account.service";
 
@@ -63,6 +63,10 @@ export class AccountController {
   @Post("mfa/backup-codes")
   @Route({ auth: "user", limit: "auth", out: CodesOut })
   codes(@Body() b: PasswordDto, @CurrentUser() u: SessionUser) { return this.svc.regenerateCodes(u, b.password); }
+
+  @Get("security-events")
+  @Route({ auth: "user", out: SecurityEventsOut })
+  securityEvents(@Query() q: SecurityEventsQueryDto, @CurrentUser() u: SessionUser) { return this.svc.securityEvents(u, q.limit, q.cursor); }
 
   @Get("sessions")
   @Route({ auth: "user", out: SessionsOut })
