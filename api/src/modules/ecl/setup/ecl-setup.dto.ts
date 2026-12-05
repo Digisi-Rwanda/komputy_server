@@ -33,6 +33,9 @@ export const ThresholdsOut = z.object({
   values: z.record(z.string(), z.string()), defaults: z.record(z.string(), z.string()),
   rows: z.array(z.object({ id: z.string(), key: z.string(), label: z.string(), description: z.string(), unit: z.string(), group: z.string(), value: z.string(), def: z.string() })),
   updatedAt: z.string().nullable(),
+  version: z.number().int(), changedBy: z.string().nullable(), changedAt: z.string(),
+  /** Up to 10 previous versions, newest first; changedAt = when that version was saved. */
+  history: z.array(z.object({ version: z.number().int(), changedBy: z.string().nullable(), changedAt: z.string(), values: z.record(z.string(), z.string()) })),
 });
 export const TemplateOut = z.object({ id: z.string(), kind: z.string(), name: z.string(), version: z.number().int(), isDefault: z.boolean(), hasFile: z.boolean(), mapping: z.unknown(), updatedAt: z.string() });
 export const SetupOut = z.object({ segments: z.array(SegmentOut), collateral: z.array(CollateralOut), thresholds: ThresholdsOut, templates: z.array(TemplateOut) });
