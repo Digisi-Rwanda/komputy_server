@@ -42,6 +42,9 @@ export const COMPUTING: ReadonlySet<string> = new Set([
   "lgd_running",
   "ead_running",
 ]);
+/** POST /compute/cancel: a queued run fails at once (the worker would wipe the flag on start); a running one gets a flag the worker reads between stages. */
+export const cancelMode = (status: string): "now" | "flag" | null =>
+  status === "queued" ? "now" : COMPUTING.has(status) ? "flag" : null;
 export const COMPUTED: ReadonlySet<string> = new Set([
   "needs_review",
   "returned",
@@ -390,13 +393,14 @@ export const THRESHOLDS = [
 export type ThresholdKey = (typeof THRESHOLDS)[number]["key"];
 
 /** Report kinds (runs/reports.py KINDS) as the web lists them. */
+/** size: rough download size for the UI ("~40 KB"); formats: what POST /runs/:id/reports accepts. */
 export const REPORT_KINDS = [
-  { id: "stage", name: "Stage movement", twoRuns: false },
-  { id: "rollforward", name: "ECL roll forward", twoRuns: true },
-  { id: "coverage", name: "Coverage by segment", twoRuns: false },
-  { id: "exceptions", name: "Exceptions register", twoRuns: false },
-  { id: "recon", name: "Reconciliation pack", twoRuns: false },
-  { id: "board", name: "Board pack", twoRuns: true },
+  { id: "stage", name: "Stage movement", twoRuns: false, description: "Loans, exposure, ECL and coverage by stage.", formats: ["xlsx", "csv"], size: "~20 KB" },
+  { id: "rollforward", name: "ECL roll forward", twoRuns: true, description: "Opening to closing ECL against a prior run: new, derecognised, transfers, remeasurement.", formats: ["xlsx", "csv"], size: "~30 KB" },
+  { id: "coverage", name: "Coverage by segment", twoRuns: false, description: "Exposure, ECL and coverage ratio per segment and stage.", formats: ["xlsx", "csv"], size: "~20 KB" },
+  { id: "exceptions", name: "Exceptions register", twoRuns: false, description: "Every exception raised by validation and compute, with the action taken.", formats: ["xlsx", "csv"], size: "~50 KB to 5 MB" },
+  { id: "recon", name: "Reconciliation pack", twoRuns: false, description: "The engine's reconciliation checks with expected and actual values.", formats: ["xlsx", "csv"], size: "~15 KB" },
+  { id: "board", name: "Board pack", twoRuns: true, description: "Summary, movement and coverage for the board, against a prior run.", formats: ["xlsx", "csv"], size: "~60 KB" },
 ] as const;
 /** Output workbooks (results.ARTIFACT_FILENAMES). */
 export const ARTIFACT_FILENAMES: Record<string, string> = {
@@ -408,3 +412,26 @@ export const ARTIFACT_FILENAMES: Record<string, string> = {
   ECL_SUMMARY: "ECL Summary.xlsx",
   BUNDLE: "Run bundle.zip",
 };
+
+/** One reconciliation check in a single shape: engine rows ({name, expected, actual, difference, detail: string}) and seeded/legacy rows ({title, formula, detail: [k, v][]}). */
+export type ReconCheck = { name: string; passed: boolean; expected: number | null; actual: number | null; difference: number | null; detail: string | null; formula: string | null; rows: [string, string][] };
+export function reconChecks(raw: unknown): ReconCheck[] {
+  if (!Array.isArray(raw)) return [];
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return raw.map((c: Record<string, unknown>) => ({
+    name: String(c.name ?? c.title ?? ""),
+    passed: c.passed === true,
+    expected: num(c.expected),
+    actual: num(c.actual),
+    difference: num(c.difference),
+    detail: typeof c.detail === "string" ? c.detail : null,
+    formula: typeof c.formula === "string" ? c.formula : null,
+    rows: Array.isArray(c.detail) ? (c.detail as unknown[][]).map((r) => [String(r[0]), String(r[1])] as [string, string]) : [],
+  }));
+}
+
+/** PD history row flag (P25): EC-17 the loan left the book, EC-16 it stayed in Stage 2/3 (no cure). */
+export function pdFlag(from: number | string, to: number | string): "EC-16" | "EC-17" | null {
+  if (to === "offbooks") return "EC-17";
+  return from !== 1 && to !== 1 ? "EC-16" : null;
+}
