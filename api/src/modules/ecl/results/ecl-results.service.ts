@@ -12,7 +12,7 @@ import {
   eclRunUploads,
   eclThresholds,
 } from "@/db/schema";
-import { ARTIFACT_FILENAMES, THRESHOLDS } from "@/domain/ecl";
+import { ARTIFACT_FILENAMES, pdFlag, reconChecks, THRESHOLDS } from "@/domain/ecl";
 import {
   getRun,
   priorRunId,
@@ -22,8 +22,10 @@ import {
   stageNo,
   type WsUser,
 } from "../shared";
-import type { ExceptionsQuery, LoansQuery } from "./ecl-results.dto";
+import type { EadStep, ExceptionsQuery, LgdLoanRow, LgdLoansQuery, LoansQuery, PdHistoryQuery, PdHistoryRow } from "./ecl-results.dto";
 
+/** Coverage band of an ecl_lgd_results row `l` joined to its summary `s`. */
+const LGD_BAND = sql`(case when l.sum_discounted_collat <= 0 then 'none' when l.sum_discounted_collat >= coalesce(s.outstanding, 0) then 'full' else 'partial' end)`;
 const COMPUTED = sql`('complete','needs_review','returned','signed_off','archived')`;
 const SIZE_BUCKETS: [number, number | null, string][] = [
   [0, 10_000, "< 10k"],
@@ -48,6 +50,7 @@ const AUDIT_LABEL: Record<string, string> = {
   "ecl.run.compute": "Started compute",
   "ecl.run.computed": "Compute finished",
   "ecl.run.failed": "Compute failed",
+  "ecl.run.cancel": "Cancelled compute",
   "ecl.run.submit": "Submitted for sign off",
   "ecl.run.resubmit": "Resubmitted",
   "ecl.run.return": "Returned",
@@ -121,7 +124,7 @@ export class EclResultsService {
       return {
         ...(await runView(tx, u.tenantId, id)),
         segments: await this.segmentsIn(tx, u.tenantId, id, prior),
-        reconciliation: run.reconciliation ?? [],
+        reconciliation: reconChecks(run.reconciliation),
         priorRunId: prior,
       };
     });
@@ -261,11 +264,119 @@ export class EclResultsService {
           bal_after_missed::text as ead, coalesce(marginal_pd, 0)::text as pd, lgd::text, credit_loss::text as loss, discounted_ecl::text as discounted, treatment, pd_rule
         from ecl_ead_results where run_id = ${id} and tenant_id = ${u.tenantId} and loan_id = ${loanId} order by snapshot_date`,
       );
+      const steps = await this.eadSteps(tx, u.tenantId, id, loanId);
       return {
         ...s,
         treatment: schedule[0]?.treatment ?? null,
         pdRule: schedule[0]?.pd_rule ?? null,
         schedule: schedule.map(({ treatment: _t, pd_rule: _p, ...r }) => r),
+        rundown: steps.map((r) => ({ m: r.m, date: r.date, ead: r.ead, pd: r.pd, lgd: r.lgd, df: r.df, ecl: r.discounted })),
+      };
+    });
+  }
+
+  /** Steps 3-10 per projected month of one loan (ecl_ead_results), oldest first. */
+  private eadSteps(tx: Tx, tenantId: string, id: string, loanId: string) {
+    return rows<z.infer<typeof EadStep>>(
+      tx,
+      sql`
+      select e.period_to_discount as m, e.snapshot_date::text as date, e.period_since_orig as "sinceOrigination", e.monthly_instalment::text as instalment,
+        e.bal_after_repayment::text as balance, least(e.period_to_discount, 3)::int as missed, e.bal_after_missed::text as ead, coalesce(e.marginal_pd, 0)::text as pd,
+        e.pd_rule as "pdRule", e.cure_rate::text as "cureRate", coalesce(s.discounted_collateral, 0)::text as collateral, e.lgw::text, e.lgd::text, e.credit_loss::text as loss,
+        (case when e.credit_loss <> 0 then round(e.discounted_ecl / e.credit_loss, 10) when e.period_to_discount = 0 then 1
+              else round(power(1 + coalesce(l.eir, 0) / 12, -e.period_to_discount), 10) end)::text as df,
+        e.discounted_ecl::text as discounted
+      from ecl_ead_results e
+      left join ecl_loan_summaries s on s.run_id = e.run_id and s.tenant_id = e.tenant_id and s.loan_id = e.loan_id
+      left join ecl_lgd_results l on l.run_id = e.run_id and l.tenant_id = e.tenant_id and l.loan_id = e.loan_id
+      where e.run_id = ${id} and e.tenant_id = ${tenantId} and e.loan_id = ${loanId} order by e.snapshot_date`,
+    );
+  }
+
+  /** N2: the EAD rundown of one loan, forward schedule with every per-month step. */
+  eadLoan(u: WsUser, id: string, loanId: string) {
+    return this.tx.run(async (tx) => {
+      await getRun(tx, u.tenantId, id);
+      const [s] = await rows<Record<string, string | number | boolean | null>>(
+        tx,
+        sql`
+        select s.loan_id as id, s.customer_id as customer, s.segment, coalesce(${stageNo(sql`s.stage`)}, 0) as stage, s.reporting_date::text as "reportingDate",
+          s.outstanding::text, s.discounted_collateral::text as "discountedCollateral", s.ecl_before_cap::text as "eclBeforeCap", s.total_ecl::text as ecl, s.ecl_capped as capped,
+          (select e.treatment from ecl_ead_results e where e.run_id = s.run_id and e.tenant_id = s.tenant_id and e.loan_id = s.loan_id order by e.snapshot_date limit 1) as treatment
+        from ecl_loan_summaries s where s.run_id = ${id} and s.tenant_id = ${u.tenantId} and s.loan_id = ${loanId} limit 1`,
+      );
+      if (!s) throw new AppError(404, "loan_not_found", "That loan isn't in this run.");
+      const steps = await this.eadSteps(tx, u.tenantId, id, loanId);
+      return { ...s, months: steps.length, steps };
+    });
+  }
+
+  /** N1: loans with their discounted collateral, filtered by coverage band, keyset by loan id. */
+  lgdLoans(u: WsUser, id: string, q: z.infer<typeof LgdLoansQuery>) {
+    return this.tx.run(async (tx) => {
+      await getRun(tx, u.tenantId, id);
+      const w: SQL[] = [sql`l.run_id = ${id}`, sql`l.tenant_id = ${u.tenantId}`];
+      if (q.q) w.push(sql`(l.loan_id ilike ${`%${q.q}%`} or l.customer_id ilike ${`%${q.q}%`})`);
+      const base = sql`
+        select l.loan_id as id, l.customer_id as customer, coalesce(s.segment, '') as segment, coalesce(${stageNo(sql`s.stage`)}, 0) as stage,
+          coalesce(s.outstanding, 0) as outstanding, l.eir, l.sum_discounted_collat as dc, s.reporting_date, l.detail,
+          ${LGD_BAND} as band
+        from ecl_lgd_results l left join ecl_loan_summaries s on s.run_id = l.run_id and s.tenant_id = l.tenant_id and s.loan_id = l.loan_id
+        where ${sql.join(w, sql` and `)}`;
+      const counts = await rows<{ band: "none" | "partial" | "full"; n: number }>(tx, sql`select band, count(*)::int as n from (${base}) x group by 1`);
+      const c = { none: 0, partial: 0, full: 0, ...Object.fromEntries(counts.map((r) => [r.band, r.n])) };
+      const cur = decodeCursor(q.cursor);
+      const x: SQL[] = [sql`true`];
+      if (q.coverage) x.push(sql`x.band = ${q.coverage}`);
+      if (cur) x.push(sql`x.id > ${String(cur[0])}`);
+      const list = await rows<z.infer<typeof LgdLoanRow>>(
+        tx,
+        sql`select x.id, x.customer, x.segment, x.stage, x.outstanding::text, x.eir::text, x.dc::text as "discountedCollateral",
+          round(x.dc / nullif(x.outstanding, 0), 6)::text as coverage, x.band
+        from (${base}) x where ${sql.join(x, sql` and `)} order by x.id limit ${q.limit + 1}`,
+      );
+      const p = page(list, q.limit, (r) => [r.id]);
+      return { rows: p.items, next: p.nextCursor, total: q.coverage ? c[q.coverage] : c.none + c.partial + c.full, counts: c };
+    });
+  }
+
+  /** N1: one loan's Step 1 walk (proportion → allocated → haircut and discount per collateral type). */
+  lgdLoan(u: WsUser, id: string, loanId: string) {
+    return this.tx.run(async (tx) => {
+      await getRun(tx, u.tenantId, id);
+      const [r] = await rows<Record<string, unknown> & { detail: { customerExposure?: string; proportion?: string; collateral?: unknown[] } | null }>(
+        tx,
+        sql`
+        select l.loan_id as id, l.customer_id as customer, coalesce(s.segment, '') as segment, coalesce(${stageNo(sql`s.stage`)}, 0) as stage,
+          coalesce(s.outstanding, 0)::text as outstanding, l.eir::text, l.sum_discounted_collat::text as "discountedCollateral",
+          round(l.sum_discounted_collat / nullif(s.outstanding, 0), 6)::text as coverage, ${LGD_BAND} as band, coalesce(s.reporting_date::text, '') as "reportingDate",
+          round(case when coalesce(s.outstanding, 0) = 0 then 0 else greatest(0, 1 - l.sum_discounted_collat / s.outstanding) end, 8)::text as lgw, l.detail
+        from ecl_lgd_results l left join ecl_loan_summaries s on s.run_id = l.run_id and s.tenant_id = l.tenant_id and s.loan_id = l.loan_id
+        where l.run_id = ${id} and l.tenant_id = ${u.tenantId} and l.loan_id = ${loanId} limit 1`,
+      );
+      if (!r) throw new AppError(404, "loan_not_found", "That loan isn't in this run.");
+      const { detail, ...row } = r;
+      return { ...row, customerExposure: detail?.customerExposure ?? null, proportion: detail?.proportion ?? null, detailStored: !!detail, collateral: detail?.collateral ?? [] };
+    });
+  }
+
+  /** N4: loan-level staging history of one segment from the run's PD observation snapshot. */
+  pdHistory(u: WsUser, id: string, segment: string, q: z.infer<typeof PdHistoryQuery>) {
+    return this.tx.run(async (tx) => {
+      await getRun(tx, u.tenantId, id);
+      const src = sql`
+        select x->>'loan_id' as id, x->>'reporting_month' as month, x->>'reporting_month_key' as "monthKey", x->'staging' as "from", x->'next_staging' as "to",
+          coalesce((x->>'is_final_month')::boolean, false) as final
+        from ecl_pd_observation_snapshots p, jsonb_array_elements(p.payload->'loans') x
+        where p.run_id = ${id} and p.tenant_id = ${u.tenantId} and x->>'segment' = ${segment}`;
+      const [{ snap }] = await rows<{ snap: boolean }>(tx, sql`select exists (select 1 from ecl_pd_observation_snapshots where run_id = ${id} and tenant_id = ${u.tenantId}) as snap`);
+      const all = await rows<Omit<z.infer<typeof PdHistoryRow>, "flag">>(tx, sql`${src} order by 3, 1`);
+      const flagged = all.map((r) => ({ ...r, flag: r.final ? null : pdFlag(r.from, r.to) }));
+      // shortcut: flags computed in JS over the whole segment (snapshot rows, ~10^4); move into SQL if segments reach 10^6 rows
+      return {
+        segment, available: snap, total: flagged.length,
+        counts: { "EC-16": flagged.filter((r) => r.flag === "EC-16").length, "EC-17": flagged.filter((r) => r.flag === "EC-17").length },
+        rows: flagged.slice(q.offset, q.offset + q.limit),
       };
     });
   }
@@ -326,7 +437,7 @@ export class EclResultsService {
 
   reconciliation(u: WsUser, id: string) {
     return this.tx.run(
-      async (tx) => (await getRun(tx, u.tenantId, id)).reconciliation ?? [],
+      async (tx) => reconChecks((await getRun(tx, u.tenantId, id)).reconciliation),
     );
   }
 
@@ -593,7 +704,7 @@ export class EclResultsService {
     );
     const mig = await rows<{ sa: number; sb: number; n: number }>(
       tx,
-      sql`${j} select sa, sb, count(*)::int as n from j where sa between 1 and 3 and sb between 1 and 3 group by 1, 2`,
+      sql`${j} select coalesce(sa, 4) as sa, coalesce(sb, 4) as sb, count(*)::int as n from j group by 1, 2`,
     );
     const segments = await rows<{
       segment: string;
@@ -605,15 +716,28 @@ export class EclResultsService {
       sql`${j}
       select seg as segment, sum(ea)::text as a, sum(eb)::text as b, round((sum(eb) - sum(ea)) / nullif(sum(ea), 0), 6)::text as delta from j group by seg order by sum(eb) desc`,
     );
-    const migration = [0, 1, 2].map((i) =>
-      [0, 1, 2].map(
+    // Rows: stage in A (1-3) then "New in B"; columns: stage in B (1-3) then "Derecognised" (4 = missing on that side).
+    const migration = [0, 1, 2, 3].map((i) =>
+      [0, 1, 2, 3].map(
         (k) => mig.find((r) => r.sa === i + 1 && r.sb === k + 1)?.n ?? 0,
       ),
+    );
+    const movers = await rows<{ loanId: string; segment: string; stageA: number | null; stageB: number | null; eclA: string; eclB: string }>(
+      tx,
+      sql`
+      with x as (select loan_id, segment, ${stageNo(sql`stage`)} as st, total_ecl from ecl_loan_summaries where run_id = ${a} and tenant_id = ${tenantId}),
+           y as (select loan_id, segment, ${stageNo(sql`stage`)} as st, total_ecl from ecl_loan_summaries where run_id = ${b} and tenant_id = ${tenantId})
+      select coalesce(y.loan_id, x.loan_id) as "loanId", coalesce(y.segment, x.segment) as segment, x.st as "stageA", y.st as "stageB",
+        coalesce(x.total_ecl, 0)::text as "eclA", coalesce(y.total_ecl, 0)::text as "eclB"
+      from x full outer join y on x.loan_id = y.loan_id
+      order by abs(coalesce(y.total_ecl, 0) - coalesce(x.total_ecl, 0)) desc, 1 limit 20`,
     );
     return {
       a,
       b,
       migration,
+      migrationLabels: { rows: ["Stage 1", "Stage 2", "Stage 3", "New in B"], cols: ["Stage 1", "Stage 2", "Stage 3", "Derecognised"] },
+      movers,
       segments,
       movement: [
         { label: "Opening", value: m.opening, kind: "total" as const },
@@ -675,12 +799,12 @@ export class EclResultsService {
     };
   }
 
-  trend(u: WsUser) {
-    return this.tx.run((tx) => this.trendIn(tx, u.tenantId));
+  trend(u: WsUser, months = 12) {
+    return this.tx.run((tx) => this.trendIn(tx, u.tenantId, months));
   }
 
   /** ECL by stage per reporting month (last 12): the signed-off run of the month, else its latest computed run. */
-  private trendIn(tx: Tx, tenantId: string) {
+  private trendIn(tx: Tx, tenantId: string, months = 12) {
     return rows<{
       runId: string;
       month: string;
@@ -696,7 +820,7 @@ export class EclResultsService {
         select distinct on (date_trunc('month', reporting_date)) id, reporting_date from ecl_runs
         where tenant_id = ${tenantId} and deleted_at is null and reporting_date is not null and status in ${COMPUTED}
         order by date_trunc('month', reporting_date), (status in ('signed_off','archived')) desc, created_at desc),
-      last as (select * from pick order by reporting_date desc limit 12)
+      last as (select * from pick order by reporting_date desc limit ${months})
       select p.id as "runId", to_char(p.reporting_date, 'Mon') as month, p.reporting_date::text as "reportingDate",
         coalesce(sum(l.total_ecl) filter (where ${stageNo(sql`l.stage`)} = 1), 0)::text as s1,
         coalesce(sum(l.total_ecl) filter (where ${stageNo(sql`l.stage`)} = 2), 0)::text as s2,
