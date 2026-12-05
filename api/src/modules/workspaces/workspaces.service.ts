@@ -1,3 +1,4 @@
+import { OutboxService } from "@/core/db/outbox";
 import { Injectable } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
@@ -69,6 +70,7 @@ export class WorkspacesService {
     private readonly auth: AuthService,
     private readonly audit: AuditService,
     private readonly mail: MailService,
+    private readonly outbox: OutboxService,
   ) {}
 
   /** Workspaces the user belongs to, most recent first. */
@@ -498,6 +500,16 @@ export class WorkspacesService {
     return { ok: true };
   }
 
+  /** N8: queue a zip of the workspace's data; the link goes to the requester's email (bulk queue, workspaces.export). */
+  requestExport(u: SessionUser) {
+    return this.tx.run(async (tx) => {
+      const [me] = await tx.select({ email: users.email }).from(users).where(eq(users.id, u.id));
+      await this.outbox.add(tx, { type: "workspaces.export", queue: "bulk", payload: { tenantId: u.tenantId, requestedBy: u.id } });
+      await this.audit.record(tx, { action: "workspace.export_requested", entity: "workspace", entityId: u.tenantId });
+      return { queued: true as const, email: me.email };
+    });
+  }
+
   /** CA9: start the 30-day closing period (purged afterwards by the daily cron), or cancel it. */
   async setClosing(
     u: SessionUser,
@@ -687,7 +699,7 @@ export class WorkspacesService {
               : "Ask your administrator about full access",
             status: ["warning", "Trial"],
             age: "",
-            href: admin ? "/admin/services" : `/locked/${e.service}`,
+            href: admin ? "/admin/plan" : `/locked/${e.service}`,
             action: admin ? "Request access" : "Details",
           });
       }
