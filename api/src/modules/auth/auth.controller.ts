@@ -4,7 +4,6 @@ import { REFRESH_COOKIE } from "@/core/auth/cookies";
 import { CurrentUser } from "@/core/auth/decorators";
 import { TokenService } from "@/core/auth/tokens";
 import type { SessionUser } from "@/core/http/context";
-import { AppError } from "@/core/http/errors";
 import { RawResponse } from "@/core/http/envelope";
 import { Route } from "@/core/http/route";
 import {
@@ -86,8 +85,4 @@ export class AuthController {
   @Route({ auth: "user", idempotent: false, supportOk: true, out: NextOut })
   exitSupport(@CurrentUser() u: SessionUser, @Res({ passthrough: true }) r: Reply) { return this.svc.exitSupport(r, u); }
 
-  /** SSO stub (A1 "Continue with SSO"): not configured for any workspace yet. */
-  @Get("sso")
-  @Route({ auth: "public", out: OkOut })
-  sso(): never { throw new AppError(501, "sso_not_configured", "Single sign on isn't set up for your workspace. Sign in with email and password."); }
 }
