@@ -1325,57 +1325,6 @@
         ]
       }
     },
-    "/api/auth/sso": {
-      "get": {
-        "operationId": "AuthController_sso",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "message",
-                    "errorType",
-                    "data"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "errorType": {
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "data": {
-                      "type": "object",
-                      "properties": {
-                        "ok": {
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "ok"
-                      ],
-                      "additionalProperties": false
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "tags": [
-          "Auth"
-        ]
-      }
-    },
     "/api/notifications": {
       "get": {
         "operationId": "NotificationsController_list",
