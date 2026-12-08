@@ -148,10 +148,11 @@ export class LeasesIntakeService {
     }
     if (b.kind === "sheet" && b.files.filter((f) => SHEET.test(f.name)).length !== 1) throw leaseInvalid("Upload one .xlsx or .csv file (contracts may come with it).");
     return this.tx.run(async (tx) => {
-      await requireSetup(tx, t);
-      const e = (await entityOf(tx, t, true))!;
-      const seq = e.importSeq + 1, id = newId(), code = `INT-${String(seq).padStart(4, "0")}`;
-      await tenantScoped(tx, leaseEntities, t).update({ importSeq: seq }, eq(leaseEntities.id, e.id));
+      // reading needs no setup; drafts do (commit checks it). Without an entity yet, number from the batch count.
+      const e = await entityOf(tx, t, true);
+      const [n] = await tx.select({ n: count() }).from(leaseImportBatches).where(eq(leaseImportBatches.tenantId, t));
+      const seq = Math.max(e?.importSeq ?? 0, n?.n ?? 0) + 1, id = newId(), code = `INT-${String(seq).padStart(4, "0")}`;
+      if (e) await tenantScoped(tx, leaseEntities, t).update({ importSeq: seq }, eq(leaseEntities.id, e.id));
       const uploads = [], refs: FileRef[] = [];
       for (const f of b.files) {
         const up = await presignUpload(tx, this.storage, t, u.id, "lease-intake", `t/${t}/lease-intake/${id}/${newId()}/${f.name.replace(/[^\w.-]/g, "_").slice(0, 120)}`, f);
@@ -208,7 +209,8 @@ export class LeasesIntakeService {
       const old = new Map((b.sheets as { sheet: string; samples?: unknown }[]).map((s) => [s.sheet, s.samples]));
       const sheets = m.mapping.map((s) => ({ ...s, samples: old.get(s.sheet) }));
       await tenantScoped(tx, leaseImportBatches, t).update({ sheets, preset: m.preset ?? b.preset, status: "processing", progress: 0 }, eq(leaseImportBatches.id, b.id));
-      if (m.saveAs) {
+      if (m.saveAs) {  // presets live on the entity
+        if (!(await entityOf(tx, t))) throw leaseInvalid("Save the lease entity in Setup before saving a mapping.");
         const e = (await entityOf(tx, t, true))!;
         const id = `custom:${m.saveAs.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
         const columns = Object.fromEntries(m.mapping.flatMap((s) => Object.entries(s.columns).filter(([, k]) => k)));
@@ -280,6 +282,7 @@ export class LeasesIntakeService {
     need.prepare(u);
     const t = tid(u);
     const out = await this.tx.run(async (tx) => {
+      await requireSetup(tx, t);
       const b = await this.batch(tx, t, code, true);
       if (b.status !== "review") throw leaseInvalid("Review the leases first.");
       const [a] = await tenantScoped(tx, leaseImportRows, t).select(and(eq(leaseImportRows.batchId, b.id), eq(leaseImportRows.status, "approved"))).limit(1);
