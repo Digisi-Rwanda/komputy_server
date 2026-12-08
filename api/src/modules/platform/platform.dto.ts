@@ -78,7 +78,7 @@ export const AuditOut = z.object({
 export const DetailOut = z.object({
   workspace: PWorkspaceOut,
   /** Lease intake AI spend this calendar month (contracts read, USD). */
-  intakeAi: z.object({ contracts: z.number(), cost: z.number() }).optional(),
+  intakeAi: z.object({ enabled: z.boolean(), contracts: z.number(), cost: z.number() }).optional(),
   tenant: z.object({
     slug: z.string(),
     plan: z.string(),
@@ -239,6 +239,7 @@ export class ChangeEntitlementDto extends dto(ChangeEntitlement) {}
 export class WorkspaceStatusDto extends dto(
   z.object({ suspend: z.boolean(), reason }),
 ) {}
+export class IntakeAiDto extends dto(z.object({ enabled: z.boolean(), reason })) {}
 export class CreateWorkspaceDto extends dto(
   z.object({
     name: z.string().trim().min(2).max(80),

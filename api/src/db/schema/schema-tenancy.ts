@@ -29,6 +29,7 @@ export const tenants = pgTable(
     fiscalYearEnd: varchar("fiscal_year_end", { length: 5 }).default("12-31").notNull(),
     // Workspace security settings (source of truth).
     requireMfa: boolean("require_mfa").default(false).notNull(),
+    intakeAiDisabled: boolean("intake_ai_disabled").default(false).notNull(),
     allowedDomains: text("allowed_domains").array().default(sql`'{}'::text[]`).notNull(),
     sessionTimeoutHours: integer("session_timeout_hours").default(8).notNull(),
     idleSignout: boolean("idle_signout").default(true).notNull(),

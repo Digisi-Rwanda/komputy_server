@@ -13,11 +13,11 @@ import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { RealtimeService } from "@/core/realtime/realtime.service";
 import { StorageService } from "@/core/storage/storage.service";
-import { files, leaseEntities, leaseImportBatches, leaseImportRows } from "@/db/schema";
+import { files, leaseEntities, leaseImportBatches, leaseImportRows, tenants } from "@/db/schema";
 import { audit, completeUpload, entityOf, iso, leaseInvalid, leaseNotFound, need, presignUpload, putDownload, requireSetup, tid } from "../common";
 import { LeasesPyJobs } from "../py-jobs";
 import { LeasesImportsService } from "../imports/leases-imports.service";
-import type { CompleteAllIn, CreateIn, MappingIn, MODELS, PatchItemIn, SettingsIn } from "./leases-intake.dto";
+import type { CompleteAllIn, CreateIn, MappingIn, MODELS, PatchItemIn } from "./leases-intake.dto";
 import { FIELDS, PRESETS } from "./fields";
 import { applyPatch, approveBlock, counts, providers, serItem } from "./intake-logic";
 
@@ -101,34 +101,20 @@ export class LeasesIntakeService {
     const t = tid(u);
     return this.tx.run(async (tx) => {
       const e = await entityOf(tx, t);
-      return this.settingsOut(tx, t, e?.intakeAiEnabled ?? false, e?.intakeModel ?? "qwen", e?.intakeFallback ?? false);
+      const [w] = await tx.select({ off: tenants.intakeAiDisabled }).from(tenants).where(eq(tenants.id, t));
+      const p = providers(this.env), m = (e?.intakeModel ?? "qwen") as (typeof MODELS)[number];
+      const from = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+      const [s] = await tx.select({ n: count(), cost: sum(leaseImportRows.cost) }).from(leaseImportRows)
+        .innerJoin(leaseImportBatches, eq(leaseImportBatches.id, leaseImportRows.batchId))
+        .where(and(eq(leaseImportRows.tenantId, t), isNotNull(leaseImportRows.model), gte(leaseImportBatches.createdAt, from)));
+      return {
+        aiEnabled: !w?.off, model: m, fallback: e?.intakeFallback ?? false,
+        configured: m === "sonnet" || m === "opus" ? p.anthropic : p.cloudflare, providers: p,
+        spend: { month: from.toISOString().slice(0, 7), contracts: s?.n ?? 0, cost: Number(s?.cost ?? 0) },
+      };
     });
   }
 
-  private async settingsOut(tx: Tx, t: string, aiEnabled: boolean, model: string, fallback: boolean) {
-    const p = providers(this.env), m = model as (typeof MODELS)[number];
-    const from = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
-    const [s] = await tx.select({ n: count(), cost: sum(leaseImportRows.cost) }).from(leaseImportRows)
-      .innerJoin(leaseImportBatches, eq(leaseImportBatches.id, leaseImportRows.batchId))
-      .where(and(eq(leaseImportRows.tenantId, t), isNotNull(leaseImportRows.model), gte(leaseImportBatches.createdAt, from)));
-    return {
-      aiEnabled, model: m, fallback, configured: m === "sonnet" || m === "opus" ? p.anthropic : p.cloudflare, providers: p,
-      spend: { month: from.toISOString().slice(0, 7), contracts: s?.n ?? 0, cost: Number(s?.cost ?? 0) },
-    };
-  }
-
-  putSettings(u: SessionUser, b: z.infer<typeof SettingsIn>) {
-    need.admin(u);
-    const t = tid(u);
-    return this.tx.run(async (tx) => {
-      const e = await entityOf(tx, t, true);
-      if (!e) throw leaseInvalid("Set up the lease entity first.");
-      const before = { aiEnabled: e.intakeAiEnabled, model: e.intakeModel, fallback: e.intakeFallback };
-      await tenantScoped(tx, leaseEntities, t).update({ ...(b.aiEnabled !== undefined && { intakeAiEnabled: b.aiEnabled }), ...(b.model && { intakeModel: b.model }), ...(b.fallback !== undefined && { intakeFallback: b.fallback }) }, eq(leaseEntities.id, e.id));
-      await this.audit.record(tx, { action: "leases.intake.settings", entity: "leases.entity", entityId: e.id, before, after: b });
-      return this.settingsOut(tx, t, b.aiEnabled ?? e.intakeAiEnabled, b.model ?? e.intakeModel, b.fallback ?? e.intakeFallback);
-    });
-  }
 
   // ─── Downloads ───────────────────────────────────────────────────────────
   template(u: SessionUser, v: string | undefined) {

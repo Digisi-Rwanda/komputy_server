@@ -44,6 +44,7 @@ import {
   SupportDecisionDto,
   SupportRequestDto,
   WorkspaceStatusDto,
+  IntakeAiDto,
   WorkspacesOut,
 } from "./platform.dto";
 import { PlatformService } from "./platform.service";
@@ -103,6 +104,12 @@ export class PlatformController {
   @Route({ auth: "staff", permission: "tenants.manage", out: StatusOut })
   status(@Param("id") id: string, @Body() b: WorkspaceStatusDto) {
     return this.svc.setWorkspaceStatus(id, b.suspend, b.reason);
+  }
+
+  @Post("workspaces/:id/intake-ai")
+  @Route({ auth: "staff", permission: "tenants.manage", out: Ok })
+  intakeAi(@Param("id") id: string, @Body() b: IntakeAiDto) {
+    return this.svc.setIntakeAi(id, b.enabled, b.reason);
   }
 
   @Put("workspaces/:id/account-manager")

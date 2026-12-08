@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ADD COLUMN "intake_ai_disabled" boolean DEFAULT false NOT NULL;

@@ -505,7 +505,7 @@ export class PlatformService {
         );
       return {
         workspace,
-        intakeAi: { contracts: ai?.n ?? 0, cost: Number(ai?.cost ?? 0) },
+        intakeAi: { enabled: !t.intakeAiDisabled, contracts: ai?.n ?? 0, cost: Number(ai?.cost ?? 0) },
         tenant: {
           slug: t.slug,
           plan: t.plan === "trial" ? "Trial" : t.plan,
@@ -748,6 +748,15 @@ export class PlatformService {
   }
 
   /** PA3 whole-workspace suspend / reactivate. Members are locked out; data is kept. */
+  async setIntakeAi(tenantId: string, enabled: boolean, reason: string) {
+    return this.tx.runAsSystem(async (tx) => {
+      const t = await this.tenant(tx, tenantId);
+      await tx.update(tenants).set({ intakeAiDisabled: !enabled, updatedAt: new Date() }).where(eq(tenants.id, t.id));
+      await this.staffAudit(tx, t.id, enabled ? "intake_ai_enabled" : "intake_ai_disabled", { reason, before: !t.intakeAiDisabled });
+      return { ok: true as const };
+    });
+  }
+
   async setWorkspaceStatus(tenantId: string, suspend: boolean, reason: string) {
     return this.tx.runAsSystem(async (tx) => {
       const t = await this.tenant(tx, tenantId);

@@ -78,6 +78,13 @@
       "when": 1796733820831,
       "tag": "0010_intake_providers",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796764337793,
+      "tag": "0011_intake_ai_platform",
+      "breakpoints": true
     }
   ]
 }

@@ -148,7 +148,7 @@ async def test_fallback_marks_disagreements(monkeypatch: pytest.MonkeyPatch) -> 
 
 # ─── Routing (jobs.read_document) ──────────────────────────────────────────
 
-ENT = SimpleNamespace(intake_ai_enabled=True, intake_model="qwen")  # no intake_fallback: before the migration
+ENT = SimpleNamespace(intake_model="qwen")  # no intake_fallback: before the migration
 
 
 @pytest.fixture
@@ -197,10 +197,10 @@ async def test_routing(calls: list) -> None:
     _l, _m, text, scan = await jobs.read_document("a.odt", b"odt", ENT)
     assert text == ["# converted"] and not scan
     n = len(calls)
-    leases, meta, _t, scan = await jobs.read_document("form.pdf", summary_form(), SimpleNamespace(intake_ai_enabled=False))
+    leases, meta, _t, scan = await jobs.read_document("form.pdf", summary_form(), None, False)
     assert len(calls) == n and meta == {} and not scan and len(leases) == 1
     with pytest.raises(ExtractError, match="off for this workspace"):
-        await jobs.read_document("a.odt", b"", SimpleNamespace(intake_ai_enabled=False))
+        await jobs.read_document("a.odt", b"", None, False)
     with pytest.raises(ExtractError, match="Upload a PDF"):
         await jobs.read_document("a.zip", b"", ENT)
 

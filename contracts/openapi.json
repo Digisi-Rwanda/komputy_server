@@ -22160,6 +22160,9 @@
                                           "medium",
                                           "low"
                                         ]
+                                      },
+                                      "note": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -22205,6 +22208,9 @@
                                                 "medium",
                                                 "low"
                                               ]
+                                            },
+                                            "note": {
+                                              "type": "string"
                                             }
                                           },
                                           "required": [
@@ -22248,6 +22254,9 @@
                                                 "medium",
                                                 "low"
                                               ]
+                                            },
+                                            "note": {
+                                              "type": "string"
                                             }
                                           },
                                           "required": [
@@ -22291,6 +22300,9 @@
                                                 "medium",
                                                 "low"
                                               ]
+                                            },
+                                            "note": {
+                                              "type": "string"
                                             }
                                           },
                                           "required": [
@@ -22483,121 +22495,6 @@
       "get": {
         "operationId": "LeasesIntakeController_settings",
         "parameters": [],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "success",
-                    "message",
-                    "errorType",
-                    "data"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "errorType": {
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "data": {
-                      "type": "object",
-                      "properties": {
-                        "aiEnabled": {
-                          "type": "boolean"
-                        },
-                        "model": {
-                          "type": "string",
-                          "enum": [
-                            "qwen",
-                            "llama",
-                            "sonnet",
-                            "opus"
-                          ]
-                        },
-                        "fallback": {
-                          "type": "boolean"
-                        },
-                        "configured": {
-                          "type": "boolean"
-                        },
-                        "providers": {
-                          "type": "object",
-                          "properties": {
-                            "cloudflare": {
-                              "type": "boolean"
-                            },
-                            "anthropic": {
-                              "type": "boolean"
-                            }
-                          },
-                          "required": [
-                            "cloudflare",
-                            "anthropic"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "spend": {
-                          "type": "object",
-                          "properties": {
-                            "month": {
-                              "type": "string"
-                            },
-                            "contracts": {
-                              "type": "number"
-                            },
-                            "cost": {
-                              "type": "number"
-                            }
-                          },
-                          "required": [
-                            "month",
-                            "contracts",
-                            "cost"
-                          ],
-                          "additionalProperties": false
-                        }
-                      },
-                      "required": [
-                        "aiEnabled",
-                        "model",
-                        "fallback",
-                        "configured",
-                        "providers",
-                        "spend"
-                      ],
-                      "additionalProperties": false
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "tags": [
-          "LeasesIntake"
-        ]
-      },
-      "put": {
-        "operationId": "LeasesIntakeController_putSettings",
-        "parameters": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SettingsDto"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "",
@@ -23152,6 +23049,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -23197,6 +23097,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -23240,6 +23143,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -23283,6 +23189,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -23589,6 +23498,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -23634,6 +23546,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -23677,6 +23592,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -23720,6 +23638,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -24026,6 +23947,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24071,6 +23995,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -24114,6 +24041,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -24157,6 +24087,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -24434,6 +24367,9 @@
                                   "medium",
                                   "low"
                                 ]
+                              },
+                              "note": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -24479,6 +24415,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24522,6 +24461,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24565,6 +24507,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24742,6 +24687,9 @@
                                   "medium",
                                   "low"
                                 ]
+                              },
+                              "note": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -24787,6 +24735,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24830,6 +24781,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24873,6 +24827,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -25222,6 +25179,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -25267,6 +25227,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -25310,6 +25273,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -25353,6 +25319,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -25649,6 +25618,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -25694,6 +25666,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -25737,6 +25712,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -25780,6 +25758,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -26076,6 +26057,9 @@
                                         "medium",
                                         "low"
                                       ]
+                                    },
+                                    "note": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -26121,6 +26105,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -26164,6 +26151,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -26207,6 +26197,9 @@
                                               "medium",
                                               "low"
                                             ]
+                                          },
+                                          "note": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -29467,6 +29460,9 @@
                         "intakeAi": {
                           "type": "object",
                           "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
                             "contracts": {
                               "type": "number"
                             },
@@ -29475,6 +29471,7 @@
                             }
                           },
                           "required": [
+                            "enabled",
                             "contracts",
                             "cost"
                           ],
@@ -30000,6 +29997,79 @@
                       },
                       "required": [
                         "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Platform"
+        ]
+      }
+    },
+    "/api/platform/workspaces/{id}/intake-ai": {
+      "post": {
+        "operationId": "PlatformController_intakeAi",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeAiDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
                       ],
                       "additionalProperties": false
                     }
@@ -32649,10 +32719,6 @@
         "type": "object",
         "properties": {}
       },
-      "SettingsDto": {
-        "type": "object",
-        "properties": {}
-      },
       "CompleteAllDto": {
         "type": "object",
         "properties": {}
@@ -32702,6 +32768,10 @@
         "properties": {}
       },
       "WorkspaceStatusDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "IntakeAiDto": {
         "type": "object",
         "properties": {}
       },

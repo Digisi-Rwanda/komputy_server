@@ -3,7 +3,7 @@ import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
 import {
-  BatchesOut, BatchOut, CompleteAllDto, CreatedOut, CreateDto, DownloadOut, DraftOut, FieldsOut, FileOut, ItemOut, MappingDto, PatchItemDto, PresetsOut, SettingsDto, SettingsOut,
+  BatchesOut, BatchOut, CompleteAllDto, CreatedOut, CreateDto, DownloadOut, DraftOut, FieldsOut, FileOut, ItemOut, MappingDto, PatchItemDto, PresetsOut, SettingsOut,
 } from "./leases-intake.dto";
 import { LeasesIntakeService } from "./leases-intake.service";
 
@@ -19,10 +19,6 @@ export class LeasesIntakeController {
   @Get("settings")
   @Route({ auth: "user", permission: "leases.view", out: SettingsOut })
   settings(@CurrentUser() u: SessionUser) { return this.svc.settings(u); }
-
-  @Put("settings")
-  @Route({ auth: "user", permission: "leases.view", out: SettingsOut })
-  putSettings(@Body() b: SettingsDto, @CurrentUser() u: SessionUser) { return this.svc.putSettings(u, b); }
 
   @Get("fields")
   @Route({ auth: "user", permission: "leases.view", out: FieldsOut })

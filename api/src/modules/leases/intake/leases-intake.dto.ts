@@ -33,7 +33,6 @@ export const DraftOut = z.object({ leaseId: z.string() });
 export const MAX_FILES = 200;
 export const CreateIn = z.object({ kind: z.enum(["sheet", "documents"]), files: z.array(UploadIn).min(1).max(MAX_FILES) });
 export const CompleteAllIn = z.object({ files: z.array(CompleteIn.extend({ uploadId: z.string().max(1000).optional() })).min(1).max(MAX_FILES) });
-export const SettingsIn = z.object({ aiEnabled: z.boolean().optional(), model: z.enum(MODELS).optional(), fallback: z.boolean().optional() });
 export const MappingIn = z.object({ mapping: z.array(Sheet.omit({ samples: true })).min(1).max(50), preset: z.string().max(80).nullish(), saveAs: z.string().min(1).max(80).optional() });
 const Cell = z.string().max(2000).nullable();
 const Cells = z.array(z.record(z.string().max(40), Cell)).max(500);
@@ -41,6 +40,5 @@ export const PatchItemIn = z.object({ fields: z.record(z.string().max(40), Cell)
 
 export class CreateDto extends dto(CreateIn) {}
 export class CompleteAllDto extends dto(CompleteAllIn) {}
-export class SettingsDto extends dto(SettingsIn) {}
 export class MappingDto extends dto(MappingIn) {}
 export class PatchItemDto extends dto(PatchItemIn) {}

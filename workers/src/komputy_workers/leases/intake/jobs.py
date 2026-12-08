@@ -55,6 +55,12 @@ async def _items(conn: Any, batch_id: str, ids: list[int] | None = None) -> list
     return [SimpleNamespace(**m) for m in (await conn.execute(q)).mappings()]
 
 
+async def ai_on(conn: Any, tenant_id: str) -> bool:
+    """AI reading is on for every workspace unless the platform turned it off."""
+    t = table("tenants")
+    return not (await conn.execute(select(t.c.intake_ai_disabled).where(t.c.id == tenant_id))).scalar()
+
+
 async def _file(conn: Any, tenant_id: str, file_id: str) -> Any:
     t = table(FT)
     return (await conn.execute(select(t).where(t.c.id == file_id, t.c.tenant_id == tenant_id))).first()
@@ -88,6 +94,7 @@ async def intake_parse(p: LeasesIntakeParsePayload, ctx: JobContext) -> dict:
     async with tenant_tx(p.tenantId) as conn:
         b = await _batch(conn, p.tenantId, p.batchId)
         ent = await entity_of(conn, p.tenantId)
+        ai = await ai_on(conn, p.tenantId)
         files = [(f, await _file(conn, p.tenantId, f["fileId"])) for f in b.files or []]
     sheet = next(((f, row) for f, row in files if f["name"].lower().endswith(SHEET_EXT) and row), None)
     try:
@@ -98,7 +105,7 @@ async def intake_parse(p: LeasesIntakeParsePayload, ctx: JobContext) -> dict:
             raise UserFacingError("LEASE_INVALID", "The file has no data rows.")
         preset = PRESETS.get(b.preset or "") or next((x for x in (ent.intake_presets if ent else None) or [] if x.get("id") == b.preset), None)
         mapping = b.sheets if p.stage == "map" and b.sheets else auto_mapping(sheets, preset)
-        if mapping is not b.sheets and ent and ent.intake_ai_enabled and os.environ.get("CF_AI_TOKEN") and needs_assist(mapping):
+        if mapping is not b.sheets and ai and os.environ.get("CF_AI_TOKEN") and needs_assist(mapping):
             try:  # no column on the batch for usage and none per mapped column: the assist is logged only
                 log.info("intake %s: AI mapping assist %s", b.code, await ai_mapping(sheets, mapping))
             except ExtractError:
@@ -153,7 +160,7 @@ async def intake_parse(p: LeasesIntakeParsePayload, ctx: JobContext) -> dict:
 # ─── Extract (contracts) ───────────────────────────────────────────────────
 
 
-async def read_document(name: str, raw: bytes, ent: Any) -> tuple[list[tuple[dict, dict]], dict, list[str], bool]:
+async def read_document(name: str, raw: bytes, ent: Any, ai: bool = True) -> tuple[list[tuple[dict, dict]], dict, list[str], bool]:
     """(leases, usage meta, text per page, read from a scan). Komputy form: exact, no AI. Text formats send text to the AI,
     images and scans go as images; .doc/.odt/.rtf/.xls are turned into text first."""
     mt = media_type(name)
@@ -162,8 +169,8 @@ async def read_document(name: str, raw: bytes, ent: Any) -> tuple[list[tuple[dic
     form = read_form(raw) if mt == PDF else None
     if form:
         return [form], {}, pages(name, raw), False
-    if not (ent and ent.intake_ai_enabled):
-        raise ExtractError("Contract reading with AI is off for this workspace. An owner or administrator can switch it on in intake settings.")
+    if not ai:
+        raise ExtractError("Reading contracts with AI is turned off for this workspace. Contact Komputy support to turn it back on.")
     text = await to_markdown(name, raw) if mt in CONVERT.values() else pages(name, raw)
     # getattr: intake_fallback arrives with an API migration, the worker runs before and after it
     res = await extract(name, raw, text, getattr(ent, "intake_model", None) or "qwen", bool(getattr(ent, "intake_fallback", False)))
@@ -180,6 +187,7 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
         if r is None or r.status != "extracting" or b.status == "cancelled":
             return {"leases": 0}
         ent = await entity_of(conn, p.tenantId)
+        ai = await ai_on(conn, p.tenantId)
         f = await _file(conn, p.tenantId, r.document_id)
     leases: list[tuple[dict, dict]] = []
     meta: dict[str, Any] = {}
@@ -187,7 +195,7 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
     text: list[str] = []
     scan = False
     try:
-        leases, meta, text, scan = await read_document(r.file_name or "", await get_bytes(f.key), ent)
+        leases, meta, text, scan = await read_document(r.file_name or "", await get_bytes(f.key), ent, ai)
     except ExtractError as e:
         message = str(e)
     joined = "\n".join(text) if any(t.strip() for t in text) else None  # scans have no text layer: quotes can't be verified there
