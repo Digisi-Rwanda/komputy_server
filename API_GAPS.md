@@ -75,7 +75,7 @@
 - Review history (`ReviewOut.events`) wasn't shown. **Done:** run detail Audit tab shows a "Review history" list (who, action, when, comment) above the audit timeline.
 - Methodology engine release date was hard coded. **Done:** `Methodology.releaseDate` from `engine_versions` (service `ecl`, run's engine version); "Not recorded" when missing.
 
-## Agent F (INTEGRATION_PLAN §6 + G1–G17)
+## Agent F (INTEGRATION_PLAN §6 + G1-G17)
 
 - **N1 Done:** `GET /ecl/runs/:id/lgd/loans?coverage=none|partial|full&q&cursor&limit` → `{rows[{id, customer, segment, stage, outstanding, eir, discountedCollateral, coverage, band}], next, total, counts{none, partial, full}}`; `GET …/lgd/loans/:loanId` adds `reportingDate, customerExposure, proportion, lgw, detailStored, collateral[{type, value, allocated, haircut, years, factor, discounted}]`. Per-loan detail is a new `ecl_lgd_results.detail` jsonb (migration 0008) written by `persist.lgd_detail`; runs computed before it have `detailStored: false`.
 - **N2 Done:** `GET /ecl/runs/:id/ead/loans/:loanId` → loan header + `steps[{m, date, sinceOrigination, instalment, balance, missed, ead, pd, pdRule, cureRate, collateral, lgw, lgd, loss, df, discounted}]`.
@@ -87,4 +87,4 @@
 - **N8 Done:** `POST /workspaces/current/export` (workspace.update, step-up) → 202 `{queued, email}`; nest-worker `workspaces.export` (bulk) zips each tenant table as JSON (50k rows/table cap, see manifest.json) and emails a 7 day link.
 - **N9 Done:** leases report kind `close_checklist` (PDF, built in Nest).
 - **C1/C2/C4 Done:** reconciliation typed (`ReconCheck`); `loans/:loanId` has `rundown[{m, date, ead, pd, lgd, df, ecl}]`; review return/sign-off need step-up. C3/C5 not needed (C5 kept `failure.at` + `failure.affectedLoans`).
-- **G1–G17 Done:** see the agent F report (exports paging/status via `ecl_exports`, thresholds versions, built-in templates, compare movers + 4x4 migration, report kind metadata, new UI hrefs + stored-link shim, invite `skipped[]`, activity `from/to`, trend `months`, `GET /entitlements/seats`, `GET /account/security-events`, session `ip`, session `policy.requireMfa`, leases lock/reopen/post step-up, close `paymentsTotal`, version `decidedBy{id,name}`).
+- **G1-G17 Done:** see the agent F report (exports paging/status via `ecl_exports`, thresholds versions, built-in templates, compare movers + 4x4 migration, report kind metadata, new UI hrefs + stored-link shim, invite `skipped[]`, activity `from/to`, trend `months`, `GET /entitlements/seats`, `GET /account/security-events`, session `ip`, session `policy.requireMfa`, leases lock/reopen/post step-up, close `paymentsTotal`, version `decidedBy{id,name}`).
