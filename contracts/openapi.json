@@ -22354,6 +22354,15 @@
                                 },
                                 "message": {
                                   "type": "string"
+                                },
+                                "model": {
+                                  "type": "string"
+                                },
+                                "tokens": {
+                                  "type": "number"
+                                },
+                                "cost": {
+                                  "type": "number"
                                 }
                               },
                               "required": [
@@ -23243,6 +23252,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -23692,6 +23710,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -24141,6 +24168,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -24561,6 +24597,15 @@
                         },
                         "message": {
                           "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        },
+                        "cost": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -24881,6 +24926,15 @@
                         },
                         "message": {
                           "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        },
+                        "cost": {
+                          "type": "number"
                         }
                       },
                       "required": [
@@ -25373,6 +25427,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -25812,6 +25875,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -26251,6 +26323,15 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "tokens": {
+                                "type": "number"
+                              },
+                              "cost": {
+                                "type": "number"
                               }
                             },
                             "required": [

@@ -9,6 +9,7 @@ const Issue = z.object({ field: z.string(), level: z.enum(["error", "warning"]),
 export const ItemOut = z.object({
   id: z.string(), ref: z.string(), name: z.string(), status: z.string(), documentId: z.string().nullable(), fileName: z.string().nullable(),
   fields: Row, arrays: z.object({ payments: z.array(Row), options: z.array(Row), components: z.array(Row) }), issues: z.array(Issue), leaseId: z.string().nullable(), message: z.string().optional(),
+  model: z.string().optional(), tokens: z.number().optional(), cost: z.number().optional(),
 });
 const Sheet = z.object({ sheet: z.string(), role: z.enum(["leases", "payments", "options", "components", "documents", "ignore"]), columns: z.record(z.string(), z.string().nullable()), samples: z.record(z.string(), z.array(z.string())).optional() });
 export const BatchOut = z.object({

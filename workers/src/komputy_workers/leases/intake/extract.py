@@ -89,7 +89,8 @@ asset_class one of property, vehicles, equipment, it, land; exemption none, shor
 payments: one line per rent step (from, to, amount per payment, frequency, kind fixed, in_substance_fixed, variable or index_linked,
 index_name and index_base for CPI). Rent free periods are gaps between lines, plus rent_free_months.
 options: extension, termination and purchase options (IFRS 16 B34-B41); reasonably_certain only "true" when the contract makes exercise
-economically compelling, otherwise "false" with low confidence. components: lease and non-lease charges (service charge, maintenance).
+economically compelling, otherwise "false" with low confidence. components: separately priced charges, kind lease or non_lease only (service charge, maintenance are non_lease);
+usage-based or variable charges are not components: put them in payments with kind variable.
 lease_ref is the contract or schedule number. discount_rate_pct only when the contract states an implicit or interest rate."""
 
 
@@ -319,8 +320,8 @@ def _images(name: str, raw: bytes) -> list[str]:
     out = []
     for page in pdfium.PdfDocument(raw):
         buf = io.BytesIO()
-        page.render(scale=2).to_pil().save(buf, "PNG")
-        out.append(f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}")
+        page.render(scale=1.5).to_pil().convert("RGB").save(buf, "JPEG", quality=85)  # ~108 dpi: typed text stays legible, far fewer image tokens than 2x PNG
+        out.append(f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode()}")
     return out
 
 

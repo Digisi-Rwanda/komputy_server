@@ -7,7 +7,7 @@ type Row = typeof leaseImportRows.$inferSelect;
 export type FieldValue = { value: string | null; source: "sheet" | "ai" | "form" | "user"; page?: number; quote?: string; confidence?: "high" | "medium" | "low"; note?: string };
 export type Issue = { field: string; level: "error" | "warning"; message: string };
 type Arrays = Record<keyof typeof ARRAY_KEYS, Record<string, FieldValue>[]>;
-export type Item = { id: string; ref: string; name: string; status: string; documentId: string | null; fileName: string | null; fields: Record<string, FieldValue>; arrays: Arrays; issues: Issue[]; leaseId: string | null; message?: string };
+export type Item = { id: string; ref: string; name: string; status: string; documentId: string | null; fileName: string | null; fields: Record<string, FieldValue>; arrays: Arrays; issues: Issue[]; leaseId: string | null; message?: string; model?: string; tokens?: number; cost?: number };
 
 const SCALARS = new Set(FIELDS.map((f) => f.key));
 const emptyArrays = (): Arrays => ({ payments: [], options: [], components: [] });
@@ -17,6 +17,7 @@ export function serItem(r: Row): Item {
     id: String(r.id), ref: r.ref, name: r.name, status: r.status ?? "extracting", documentId: r.documentId, fileName: r.fileName,
     fields: (r.fields as Record<string, FieldValue>) ?? {}, arrays: { ...emptyArrays(), ...((r.arrays as Partial<Arrays>) ?? {}) },
     issues: (r.issues as Issue[]) ?? [], leaseId: r.leaseId, ...(r.message && { message: r.message }),
+    ...(r.model && { model: r.model, tokens: r.tokens ?? 0, cost: Number(r.cost ?? 0) }),
   };
 }
 
