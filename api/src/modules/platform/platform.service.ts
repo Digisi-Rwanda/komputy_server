@@ -617,8 +617,8 @@ export class PlatformService {
           });
           break;
         case "units":
-          if (cur?.state !== "active")
-            throw fail("Add units to an active service.");
+          if (cur?.state !== "active" && cur?.state !== "trial")
+            throw fail("Add units to an active service or a running trial.");
           Object.assign(patch, {
             limits: { ...(cur.limits as object), ...input.limits },
           });
