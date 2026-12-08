@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Inject, Injectable } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, ne, sum } from "drizzle-orm";
 import type { z } from "zod";
 import { ENV, type Env } from "@/core/config/env";
 import { AuditService } from "@/core/db/audit";
@@ -17,14 +17,14 @@ import { files, leaseEntities, leaseImportBatches, leaseImportRows } from "@/db/
 import { audit, completeUpload, entityOf, iso, leaseInvalid, leaseNotFound, need, presignUpload, putDownload, requireSetup, tid } from "../common";
 import { LeasesPyJobs } from "../py-jobs";
 import { LeasesImportsService } from "../imports/leases-imports.service";
-import type { CompleteAllIn, CreateIn, MappingIn, PatchItemIn, SettingsIn } from "./leases-intake.dto";
+import type { CompleteAllIn, CreateIn, MappingIn, MODELS, PatchItemIn, SettingsIn } from "./leases-intake.dto";
 import { FIELDS, PRESETS } from "./fields";
-import { applyPatch, approveBlock, counts, serItem } from "./intake-logic";
+import { applyPatch, approveBlock, counts, providers, serItem } from "./intake-logic";
 
 type Batch = typeof leaseImportBatches.$inferSelect;
 type FileRef = { fileId: string; name: string; size: number; contentType: string; sha256: string };
 const KINDS = ["sheet", "documents"] as const;
-const SHEET = /\.(csv|xlsx|xlsm)$/i, DOC = /\.(pdf|docx|png|jpe?g|webp)$/i;
+const SHEET = /\.(csv|xlsx|xlsm)$/i, DOC = /\.(pdf|docx?|odt|rtf|png|jpe?g|webp)$/i;
 const ASSETS = __filename.endsWith(".ts") ? join(__dirname, "assets") : join(__dirname, "intake-assets");
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -101,8 +101,20 @@ export class LeasesIntakeService {
     const t = tid(u);
     return this.tx.run(async (tx) => {
       const e = await entityOf(tx, t);
-      return { aiEnabled: e?.intakeAiEnabled ?? false, model: (e?.intakeModel ?? "opus") as "opus" | "sonnet", configured: !!this.env.ANTHROPIC_API_KEY };
+      return this.settingsOut(tx, t, e?.intakeAiEnabled ?? false, e?.intakeModel ?? "qwen", e?.intakeFallback ?? false);
     });
+  }
+
+  private async settingsOut(tx: Tx, t: string, aiEnabled: boolean, model: string, fallback: boolean) {
+    const p = providers(this.env), m = model as (typeof MODELS)[number];
+    const from = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+    const [s] = await tx.select({ n: count(), cost: sum(leaseImportRows.cost) }).from(leaseImportRows)
+      .innerJoin(leaseImportBatches, eq(leaseImportBatches.id, leaseImportRows.batchId))
+      .where(and(eq(leaseImportRows.tenantId, t), isNotNull(leaseImportRows.model), gte(leaseImportBatches.createdAt, from)));
+    return {
+      aiEnabled, model: m, fallback, configured: m === "sonnet" || m === "opus" ? p.anthropic : p.cloudflare, providers: p,
+      spend: { month: from.toISOString().slice(0, 7), contracts: s?.n ?? 0, cost: Number(s?.cost ?? 0) },
+    };
   }
 
   putSettings(u: SessionUser, b: z.infer<typeof SettingsIn>) {
@@ -111,10 +123,10 @@ export class LeasesIntakeService {
     return this.tx.run(async (tx) => {
       const e = await entityOf(tx, t, true);
       if (!e) throw leaseInvalid("Set up the lease entity first.");
-      const before = { aiEnabled: e.intakeAiEnabled, model: e.intakeModel };
-      await tenantScoped(tx, leaseEntities, t).update({ ...(b.aiEnabled !== undefined && { intakeAiEnabled: b.aiEnabled }), ...(b.model && { intakeModel: b.model }) }, eq(leaseEntities.id, e.id));
+      const before = { aiEnabled: e.intakeAiEnabled, model: e.intakeModel, fallback: e.intakeFallback };
+      await tenantScoped(tx, leaseEntities, t).update({ ...(b.aiEnabled !== undefined && { intakeAiEnabled: b.aiEnabled }), ...(b.model && { intakeModel: b.model }), ...(b.fallback !== undefined && { intakeFallback: b.fallback }) }, eq(leaseEntities.id, e.id));
       await this.audit.record(tx, { action: "leases.intake.settings", entity: "leases.entity", entityId: e.id, before, after: b });
-      return { aiEnabled: b.aiEnabled ?? e.intakeAiEnabled, model: (b.model ?? e.intakeModel) as "opus" | "sonnet", configured: !!this.env.ANTHROPIC_API_KEY };
+      return this.settingsOut(tx, t, b.aiEnabled ?? e.intakeAiEnabled, b.model ?? e.intakeModel, b.fallback ?? e.intakeFallback);
     });
   }
 

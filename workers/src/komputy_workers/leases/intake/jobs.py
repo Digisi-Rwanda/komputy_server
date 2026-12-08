@@ -1,5 +1,7 @@
 """Intake jobs on the leases queue: parse (sheets), extract (contracts), check (after a user edit), commit (drafts)."""
 
+import logging
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,16 +17,24 @@ from komputy_workers.leases.common import entity_of, notify, now
 from komputy_workers.leases.intake import empty_arrays
 from komputy_workers.leases.intake.checks import check
 from komputy_workers.leases.intake.commit import commit_item
-from komputy_workers.leases.intake.documents import media_type, pages
-from komputy_workers.leases.intake.extract import ExtractError, extract
+from komputy_workers.leases.intake.documents import CONVERT, PDF, media_type, pages
+from komputy_workers.leases.intake.extract import UPLOAD, ExtractError, extract, to_markdown
 from komputy_workers.leases.intake.form import read_form
-from komputy_workers.leases.intake.sheets import PRESETS, auto_mapping, build_items, read_sheets
+from komputy_workers.leases.intake.sheets import (
+    PRESETS,
+    ai_mapping,
+    auto_mapping,
+    build_items,
+    needs_assist,
+    read_sheets,
+)
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
 from komputy_workers.runtime.events import publish
 from komputy_workers.runtime.registry import JobContext, job
 from komputy_workers.runtime.storage import get_bytes
 
+log = logging.getLogger(__name__)
 BT, RT, FT = "lease_import_batches", "lease_import_rows", "files"
 SHEET_EXT = (".xlsx", ".xlsm", ".csv")
 
@@ -88,6 +98,11 @@ async def intake_parse(p: LeasesIntakeParsePayload, ctx: JobContext) -> dict:
             raise UserFacingError("LEASE_INVALID", "The file has no data rows.")
         preset = PRESETS.get(b.preset or "") or next((x for x in (ent.intake_presets if ent else None) or [] if x.get("id") == b.preset), None)
         mapping = b.sheets if p.stage == "map" and b.sheets else auto_mapping(sheets, preset)
+        if mapping is not b.sheets and ent and ent.intake_ai_enabled and os.environ.get("CF_AI_TOKEN") and needs_assist(mapping):
+            try:  # no column on the batch for usage and none per mapped column: the assist is logged only
+                log.info("intake %s: AI mapping assist %s", b.code, await ai_mapping(sheets, mapping))
+            except ExtractError:
+                log.warning("intake %s: AI mapping assist failed", b.code, exc_info=True)
         data = dict(sheets)
         for m in mapping:  # first 5 values per header for the mapping step
             rows = data.get(m["sheet"]) or [[]]
@@ -138,6 +153,25 @@ async def intake_parse(p: LeasesIntakeParsePayload, ctx: JobContext) -> dict:
 # ─── Extract (contracts) ───────────────────────────────────────────────────
 
 
+async def read_document(name: str, raw: bytes, ent: Any) -> tuple[list[tuple[dict, dict]], dict, list[str], bool]:
+    """(leases, usage meta, text per page, read from a scan). Komputy form: exact, no AI. Text formats send text to the AI,
+    images and scans go as images; .doc/.odt/.rtf/.xls are turned into text first."""
+    mt = media_type(name)
+    if not mt:
+        raise ExtractError(UPLOAD)
+    form = read_form(raw) if mt == PDF else None
+    if form:
+        return [form], {}, pages(name, raw), False
+    if not (ent and ent.intake_ai_enabled):
+        raise ExtractError("Contract reading with AI is off for this workspace. An owner or administrator can switch it on in intake settings.")
+    text = await to_markdown(name, raw) if mt in CONVERT.values() else pages(name, raw)
+    # getattr: intake_fallback arrives with an API migration, the worker runs before and after it
+    res = await extract(name, raw, text, getattr(ent, "intake_model", None) or "qwen", bool(getattr(ent, "intake_fallback", False)))
+    if not res["leases"]:
+        raise ExtractError("No lease terms were found in this file.")
+    return res["leases"], {k: res[k] for k in ("model", "tokens", "cost")}, text, not any(t.strip() for t in text)
+
+
 @job("leases.intake_extract")
 async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict:
     async with tenant_tx(p.tenantId) as conn:
@@ -151,24 +185,12 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
     meta: dict[str, Any] = {}
     message = None
     text: list[str] = []
+    scan = False
     try:
-        raw = await get_bytes(f.key)
-        if not media_type(r.file_name or ""):
-            raise ExtractError("Upload a PDF, Word (.docx) or image file.")
-        text = pages(r.file_name, raw)
-        form = read_form(raw) if (r.file_name or "").lower().endswith(".pdf") else None
-        if form:
-            leases = [form]
-        elif not (ent and ent.intake_ai_enabled):
-            raise ExtractError("Contract reading with AI is off for this workspace. An owner or administrator can switch it on in intake settings.")
-        else:
-            res = await extract(r.file_name, raw, text, ent.intake_model)
-            leases, meta = res["leases"], {k: res[k] for k in ("model", "tokens", "cost")}
-            if not leases:
-                raise ExtractError("No lease terms were found in this file.")
+        leases, meta, text, scan = await read_document(r.file_name or "", await get_bytes(f.key), ent)
     except ExtractError as e:
         message = str(e)
-    joined = "\n".join(text) if text else None  # scans have no text layer: quotes can't be verified there
+    joined = "\n".join(text) if any(t.strip() for t in text) else None  # scans have no text layer: quotes can't be verified there
     async with tenant_tx(p.tenantId) as conn:
         b = await _batch(conn, p.tenantId, p.batchId)
         if message:
@@ -176,7 +198,7 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
         rt = table(RT)
         last = max((x.row for x in await _items(conn, b.id)), default=0)
         for i, (fields, arrays) in enumerate(leases):
-            issues, status = check(fields, arrays, joined, _currency(ent))
+            issues, status = check(fields, arrays, joined, _currency(ent), scan)
             ref = (fields.get("lease_ref") or {}).get("value") or (r.file_name or "").rsplit(".", 1)[0]
             name = (fields.get("name") or {}).get("value") or ref
             vals = {"ref": ref[:200], "name": name[:200], "fields": fields, "arrays": arrays, "issues": issues, "status": status, "message": None, **meta}

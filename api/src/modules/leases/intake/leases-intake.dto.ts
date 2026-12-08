@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dto } from "@/core/http/dto";
 import { CompleteIn, UploadIn } from "../common";
 
-const FieldValue = z.object({ value: z.string().nullable(), source: z.enum(["sheet", "ai", "form", "user"]), page: z.number().optional(), quote: z.string().optional(), confidence: z.enum(["high", "medium", "low"]).optional() });
+const FieldValue = z.object({ value: z.string().nullable(), source: z.enum(["sheet", "ai", "form", "user"]), page: z.number().optional(), quote: z.string().optional(), confidence: z.enum(["high", "medium", "low"]).optional(), note: z.string().optional() });
 const Row = z.record(z.string(), FieldValue);
 const Issue = z.object({ field: z.string(), level: z.enum(["error", "warning"]), message: z.string() });
 export const ItemOut = z.object({
@@ -17,7 +17,12 @@ export const BatchOut = z.object({
   mapping: z.array(Sheet).optional(), preset: z.string().nullable().optional(), items: z.array(ItemOut).optional(),
 });
 export const BatchesOut = z.array(BatchOut);
-export const SettingsOut = z.object({ aiEnabled: z.boolean(), model: z.enum(["opus", "sonnet"]), configured: z.boolean() });
+export const MODELS = ["qwen", "llama", "sonnet", "opus"] as const;
+export const SettingsOut = z.object({
+  aiEnabled: z.boolean(), model: z.enum(MODELS), fallback: z.boolean(), configured: z.boolean(),
+  providers: z.object({ cloudflare: z.boolean(), anthropic: z.boolean() }),
+  spend: z.object({ month: z.string(), contracts: z.number(), cost: z.number() }),
+});
 export const FieldsOut = z.array(z.object({ key: z.string(), label: z.string(), group: z.string(), required: z.boolean(), kind: z.string(), options: z.array(z.string()).optional() }));
 export const PresetsOut = z.array(z.object({ id: z.string(), label: z.string(), description: z.string() }));
 export const DownloadOut = z.object({ url: z.string(), fileName: z.string() });
@@ -28,7 +33,7 @@ export const DraftOut = z.object({ leaseId: z.string() });
 export const MAX_FILES = 200;
 export const CreateIn = z.object({ kind: z.enum(["sheet", "documents"]), files: z.array(UploadIn).min(1).max(MAX_FILES) });
 export const CompleteAllIn = z.object({ files: z.array(CompleteIn.extend({ uploadId: z.string().max(1000).optional() })).min(1).max(MAX_FILES) });
-export const SettingsIn = z.object({ aiEnabled: z.boolean().optional(), model: z.enum(["opus", "sonnet"]).optional() });
+export const SettingsIn = z.object({ aiEnabled: z.boolean().optional(), model: z.enum(MODELS).optional(), fallback: z.boolean().optional() });
 export const MappingIn = z.object({ mapping: z.array(Sheet.omit({ samples: true })).min(1).max(50), preset: z.string().max(80).nullish(), saveAs: z.string().min(1).max(80).optional() });
 const Cell = z.string().max(2000).nullable();
 const Cells = z.array(z.record(z.string().max(40), Cell)).max(500);

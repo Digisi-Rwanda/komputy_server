@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyPatch, approveBlock, counts, type Item } from "./intake-logic";
+import { applyPatch, approveBlock, counts, providers, type Item } from "./intake-logic";
 
 const item = (o: Partial<Item> = {}): Item => ({
   id: "1", ref: "HQ", name: "HQ", status: "needs_review", documentId: null, fileName: null, leaseId: null, issues: [],
@@ -28,4 +28,10 @@ test("edits become user values; unchanged confident cells keep their evidence", 
 
 test("counts per status", () => {
   expect(counts([{ status: "ready" }, { status: "ready" }, { status: "created" }, { status: "extracting" }, { status: null }])).toEqual({ ready: 2, needs_review: 0, error: 0, approved: 0, created: 1 });
+});
+
+test("providers: cloudflare needs account and token, anthropic needs its key", () => {
+  expect(providers({})).toEqual({ cloudflare: false, anthropic: false });
+  expect(providers({ CF_ACCOUNT_ID: "a" })).toEqual({ cloudflare: false, anthropic: false });
+  expect(providers({ CF_ACCOUNT_ID: "a", CF_AI_TOKEN: "t", ANTHROPIC_API_KEY: "k" })).toEqual({ cloudflare: true, anthropic: true });
 });

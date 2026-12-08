@@ -2,6 +2,7 @@
 
 import difflib
 import io
+import json
 import re
 from typing import Any
 
@@ -269,6 +270,55 @@ def build_items(sheets: list[tuple[str, list[list[str]]]], mapping: list[dict]) 
             it["fields"]["frequency"] = dict(it["arrays"]["payments"][0]["frequency"])
         it["name"] = (it["fields"].get("name") or {}).get("value") or it["ref"]
     return [items[k] for k in order]
+
+
+# ─── AI mapping assist ─────────────────────────────────────────────────────
+
+REQUIRED = [k for k, _l, _g, req, *_ in FIELDS if req]
+ALL_KEYS = [*KEYS, *(f"{r}.{c}" for r, cs in ARRAYS.items() for c in cs)]
+
+
+def needs_assist(mapping: list[dict]) -> bool:
+    """Fewer than 70% of the required fields found a column on the main leases sheet."""
+    main = next((m for m in mapping if m["role"] == "leases"), None)
+    got = set((main or {}).get("columns", {}).values())
+    return main is not None and sum(k in got for k in REQUIRED) < 0.7 * len(REQUIRED)
+
+
+def _fits(role: str, key: str) -> bool:
+    return "." not in key or key.split(".")[0] == ("payments" if role == "leases" else role)
+
+
+async def ai_mapping(sheets: list[tuple[str, list[list[str]]]], mapping: list[dict], client: Any = None) -> dict:
+    """Asks the cheap model to map headers auto-mapping left empty. Sends only headers + 5 sample rows per sheet.
+    Fills unmapped columns only, with known keys not already used on that sheet. Returns {filled, tokens, cost}."""
+    from komputy_workers.leases.intake.extract import CF_MODELS, PRICES, cf_call
+
+    data = dict(sheets)
+    sample = [{"sheet": m["sheet"], "role": m["role"], "headers": list(m["columns"]), "rows": data.get(m["sheet"], [[]])[1:6]} for m in mapping if m["role"] != "ignore"]
+    obj = lambda p: {"type": "object", "additionalProperties": False, "properties": p, "required": list(p)}  # noqa: E731
+    tool = {
+        "name": "map_columns",
+        "description": "Map spreadsheet headers to lease field keys.",
+        "parameters": obj({"columns": {"type": "array", "items": obj({
+            "sheet": {"type": "string"}, "header": {"type": "string"}, "key": {"type": ["string", "null"], "enum": [*ALL_KEYS, None]},
+        })}}),
+    }
+    system = (
+        "You map spreadsheet column headers of a lease register to field keys. Call map_columns once with one entry per header. "
+        "key is null when you are not sure. Keys with a dot (payments.amount) are columns of payment, option or component lines. "
+        f"Field keys: {', '.join(f'{k} ({LABEL.get(k, k)})' for k in ALL_KEYS)}."
+    )
+    args, tin, tout = await cf_call("llama", system, [{"type": "text", "text": json.dumps(sample, default=str)}], tool, client)
+    by = {m["sheet"]: m for m in mapping}
+    filled = 0
+    for c in args.get("columns") or []:
+        m, h, k = by.get(c.get("sheet")), c.get("header"), c.get("key")
+        if m and m["role"] != "ignore" and k in ALL_KEYS and _fits(m["role"], k) and h in m["columns"] and m["columns"][h] is None and k not in m["columns"].values():
+            m["columns"][h] = k
+            filled += 1
+    pin, pout = PRICES[CF_MODELS["llama"]]
+    return {"filled": filled, "tokens": tin + tout, "cost": round((tin * pin + tout * pout) / 1e6, 6)}
 
 
 # ─── Template v2 ───────────────────────────────────────────────────────────

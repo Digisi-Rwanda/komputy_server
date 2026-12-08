@@ -71,6 +71,13 @@
       "when": 1796459571973,
       "tag": "0009_ecl_exports_thresholds_version",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796733820831,
+      "tag": "0010_intake_providers",
+      "breakpoints": true
     }
   ]
 }

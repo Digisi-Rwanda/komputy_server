@@ -5,6 +5,8 @@ import logging
 
 log = logging.getLogger(__name__)
 PDF, DOCX = "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+# converted to text by Cloudflare toMarkdown (extract.to_markdown)
+CONVERT = {".doc": "application/msword", ".odt": "application/vnd.oasis.opendocument.text", ".rtf": "application/rtf", ".xls": "application/vnd.ms-excel"}
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
@@ -14,11 +16,11 @@ def media_type(name: str) -> str | None:
         return PDF
     if n.endswith(".docx"):
         return DOCX
-    return next((t for ext, t in IMAGES.items() if n.endswith(ext)), None)
+    return next((t for ext, t in {**IMAGES, **CONVERT}.items() if n.endswith(ext)), None)
 
 
 def pages(name: str, raw: bytes) -> list[str]:
-    """Text of each page (one entry for Word; empty for images and scans)."""
+    """Text of each page (one entry for Word; empty for images, scans and CONVERT formats)."""
     mt = media_type(name)
     if mt == DOCX:
         import docx

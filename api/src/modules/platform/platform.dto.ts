@@ -77,6 +77,8 @@ export const AuditOut = z.object({
 
 export const DetailOut = z.object({
   workspace: PWorkspaceOut,
+  /** Lease intake AI spend this calendar month (contracts read, USD). */
+  intakeAi: z.object({ contracts: z.number(), cost: z.number() }).optional(),
   tenant: z.object({
     slug: z.string(),
     plan: z.string(),

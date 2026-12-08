@@ -4,7 +4,7 @@ import { leaseInvalid } from "../common";
 import { ARRAY_KEYS, FIELDS } from "./fields";
 
 type Row = typeof leaseImportRows.$inferSelect;
-export type FieldValue = { value: string | null; source: "sheet" | "ai" | "form" | "user"; page?: number; quote?: string; confidence?: "high" | "medium" | "low" };
+export type FieldValue = { value: string | null; source: "sheet" | "ai" | "form" | "user"; page?: number; quote?: string; confidence?: "high" | "medium" | "low"; note?: string };
 export type Issue = { field: string; level: "error" | "warning"; message: string };
 type Arrays = Record<keyof typeof ARRAY_KEYS, Record<string, FieldValue>[]>;
 export type Item = { id: string; ref: string; name: string; status: string; documentId: string | null; fileName: string | null; fields: Record<string, FieldValue>; arrays: Arrays; issues: Issue[]; leaseId: string | null; message?: string };
@@ -65,3 +65,6 @@ export function approveBlock(it: Item): string | null {
   if (low.length) return `Confirm the low-confidence field${low.length > 1 ? "s" : ""} first: ${low.slice(0, 5).join(", ")}.`;
   return null;
 }
+
+/** Which AI providers the deployment has keys for (qwen/llama run on Cloudflare Workers AI, sonnet/opus on Anthropic). */
+export const providers = (env: { CF_ACCOUNT_ID?: string; CF_AI_TOKEN?: string; ANTHROPIC_API_KEY?: string }) => ({ cloudflare: !!(env.CF_ACCOUNT_ID && env.CF_AI_TOKEN), anthropic: !!env.ANTHROPIC_API_KEY });

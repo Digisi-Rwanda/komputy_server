@@ -22516,18 +22516,62 @@
                         "model": {
                           "type": "string",
                           "enum": [
-                            "opus",
-                            "sonnet"
+                            "qwen",
+                            "llama",
+                            "sonnet",
+                            "opus"
                           ]
+                        },
+                        "fallback": {
+                          "type": "boolean"
                         },
                         "configured": {
                           "type": "boolean"
+                        },
+                        "providers": {
+                          "type": "object",
+                          "properties": {
+                            "cloudflare": {
+                              "type": "boolean"
+                            },
+                            "anthropic": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "cloudflare",
+                            "anthropic"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "spend": {
+                          "type": "object",
+                          "properties": {
+                            "month": {
+                              "type": "string"
+                            },
+                            "contracts": {
+                              "type": "number"
+                            },
+                            "cost": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "month",
+                            "contracts",
+                            "cost"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
                         "aiEnabled",
                         "model",
-                        "configured"
+                        "fallback",
+                        "configured",
+                        "providers",
+                        "spend"
                       ],
                       "additionalProperties": false
                     }
@@ -22587,18 +22631,62 @@
                         "model": {
                           "type": "string",
                           "enum": [
-                            "opus",
-                            "sonnet"
+                            "qwen",
+                            "llama",
+                            "sonnet",
+                            "opus"
                           ]
+                        },
+                        "fallback": {
+                          "type": "boolean"
                         },
                         "configured": {
                           "type": "boolean"
+                        },
+                        "providers": {
+                          "type": "object",
+                          "properties": {
+                            "cloudflare": {
+                              "type": "boolean"
+                            },
+                            "anthropic": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "cloudflare",
+                            "anthropic"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "spend": {
+                          "type": "object",
+                          "properties": {
+                            "month": {
+                              "type": "string"
+                            },
+                            "contracts": {
+                              "type": "number"
+                            },
+                            "cost": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "month",
+                            "contracts",
+                            "cost"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
                         "aiEnabled",
                         "model",
-                        "configured"
+                        "fallback",
+                        "configured",
+                        "providers",
+                        "spend"
                       ],
                       "additionalProperties": false
                     }
@@ -29373,6 +29461,22 @@
                             "last",
                             "inactiveDays",
                             "paying"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "intakeAi": {
+                          "type": "object",
+                          "properties": {
+                            "contracts": {
+                              "type": "number"
+                            },
+                            "cost": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "contracts",
+                            "cost"
                           ],
                           "additionalProperties": false
                         },

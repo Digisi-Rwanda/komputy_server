@@ -8,7 +8,10 @@ from typing import Any
 
 from komputy_workers.leases.intake import ARRAYS, FIELDS, KIND, LABEL, OPTIONS, val
 
-_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d-%m-%Y", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%Y/%m/%d")
+_DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d-%m-%Y", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y", "%Y/%m/%d")
+_REQUIRED = {f[0] for f in FIELDS if f[3]}
+# dates as written in a quote: 1 January 2026, January 1, 2026, 01/01/2026, 2026-01-01
+_DATE_IN_TEXT = re.compile(r"\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+,?\s+\d{4}|[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}")
 _SYN = {
     "month": "monthly", "monthly": "monthly", "per month": "monthly", "quarter": "quarterly", "quarterly": "quarterly",
     "semi-annual": "semiannual", "semi annual": "semiannual", "semiannually": "semiannual", "half-yearly": "semiannual",
@@ -79,8 +82,19 @@ def _downgrade(f: dict, to: str = "low") -> None:
         f["confidence"] = to
 
 
-def check(fields: dict[str, dict], arrays: dict[str, list], text: str | None = None, currency: str | None = None) -> tuple[list[dict], str]:
-    """Normalizes fields/arrays in place. Returns (issues, status)."""
+def _in_quote(kind: str, value: str, quote: str) -> bool:
+    """The (normalized) money or date value is written in the quote."""
+    if kind == "money":
+        n = to_money(value)
+        return n is None or re.sub(r"\D", "", f"{n.normalize():f}") in re.sub(r"\D", "", quote)
+    found = {to_date(re.sub(r"(?<=\d)(st|nd|rd|th)\b|,", "", d)) for d in _DATE_IN_TEXT.findall(quote)}
+    return value in found
+
+
+def check(
+    fields: dict[str, dict], arrays: dict[str, list], text: str | None = None, currency: str | None = None, scan: bool = False
+) -> tuple[list[dict], str]:
+    """Normalizes fields/arrays in place. Returns (issues, status). scan: AI read page images, so quotes can't be checked."""
     issues: list[dict[str, Any]] = []
     for k, f in fields.items():
         if k in KIND:
@@ -92,17 +106,30 @@ def check(fields: dict[str, dict], arrays: dict[str, list], text: str | None = N
                     kind, opts = ARRAYS[name][k]
                     _fix(f, kind, opts, f"{name}[{i}].{k}", issues)
 
-    # evidence: the quote must be in the document text
+    every = [(k, KIND.get(k), f) for k, f in fields.items()] + [
+        (f"{n}[{i}].{k}", ARRAYS.get(n, {}).get(k, (None,))[0], f) for n, rows in arrays.items() for i, r in enumerate(rows) for k, f in r.items()
+    ]
+    for path, _kind, f in every:
+        if f.get("note") and f.get("source") != "user":
+            issues.append({"field": path, "level": "warning", "message": f["note"]})
+    # evidence: the quote must be in the document text, and a money or date value in the quote
     if text is not None:
         hay = norm_text(text)
-        every = [(k, f) for k, f in fields.items()] + [
-            (f"{n}[{i}].{k}", f) for n, rows in arrays.items() for i, r in enumerate(rows) for k, f in r.items()
-        ]
-        for path, f in every:
+        for path, kind, f in every:
             q = f.get("quote")
-            if f.get("source") == "ai" and f.get("value") is not None and q and norm_text(q) not in hay:
+            if f.get("source") != "ai" or f.get("value") is None or not q:
+                continue
+            if norm_text(q) not in hay:
                 _downgrade(f)
                 issues.append({"field": path, "level": "warning", "message": "The quoted text wasn't found in the contract. Check the value."})
+            elif kind in ("money", "date") and not f.get("note") and not _in_quote(kind, f["value"], q):
+                _downgrade(f)
+                issues.append({"field": path, "level": "warning", "message": "The value isn't written in the quoted text. Check it."})
+    if scan:
+        for _p, _k, f in every:
+            if f.get("source") == "ai" and f.get("confidence") == "high":
+                f["confidence"] = "medium"
+        issues.append({"field": "document", "level": "warning", "message": "Read from a scan: the quotes can't be checked automatically."})
 
     for k, label, _g, req, _kind, _o in FIELDS:
         if req and not val(fields, k):
@@ -150,7 +177,10 @@ def check(fields: dict[str, dict], arrays: dict[str, list], text: str | None = N
         for f in [*fields.values(), *(f for rows in arrays.values() for r in rows for f in r.values())]
     )
     warn = any(i["level"] == "warning" for i in issues)
-    return issues, "error" if errors else "needs_review" if (low or warn) else "ready"
+    # ready only when every required field is exact: high confidence, or a sheet/user value (no confidence)
+    unsure = any(fields[k].get("confidence") not in (None, "high") and fields[k].get("source") != "user" for k in _REQUIRED if k in fields)
+    return issues, "error" if errors else "needs_review" if (low or warn or unsure) else "ready"
+
 
 
 def coverage(pays: list[dict], cd: str, ed: str) -> list[dict]:

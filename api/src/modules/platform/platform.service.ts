@@ -17,6 +17,8 @@ import {
   ne,
   or,
   sql,
+  sum,
+  isNotNull,
   type SQL,
 } from "drizzle-orm";
 import type IORedis from "ioredis";
@@ -29,6 +31,8 @@ import {
   engineVersions,
   entitlements,
   invitations,
+  leaseImportBatches,
+  leaseImportRows,
   leaseVersions,
   outbox,
   requestEvents,
@@ -488,8 +492,20 @@ export class PlatformService {
           ),
         )
         .groupBy(sql`1`);
+      const [ai] = await tx
+        .select({ n: count(), cost: sum(leaseImportRows.cost) })
+        .from(leaseImportRows)
+        .innerJoin(leaseImportBatches, eq(leaseImportBatches.id, leaseImportRows.batchId))
+        .where(
+          and(
+            eq(leaseImportRows.tenantId, id),
+            isNotNull(leaseImportRows.model),
+            gte(leaseImportBatches.createdAt, monthStart()),
+          ),
+        );
       return {
         workspace,
+        intakeAi: { contracts: ai?.n ?? 0, cost: Number(ai?.cost ?? 0) },
         tenant: {
           slug: t.slug,
           plan: t.plan === "trial" ? "Trial" : t.plan,
