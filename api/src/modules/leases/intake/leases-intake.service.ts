@@ -285,8 +285,11 @@ export class LeasesIntakeService {
       await requireSetup(tx, t);
       const b = await this.batch(tx, t, code, true);
       if (b.status !== "review") throw leaseInvalid("Review the leases first.");
-      const [a] = await tenantScoped(tx, leaseImportRows, t).select(and(eq(leaseImportRows.batchId, b.id), eq(leaseImportRows.status, "approved"))).limit(1);
-      if (!a) throw leaseInvalid("Approve at least one lease first.");
+      // confirm all: every item without errors is approved here
+      const open = await tenantScoped(tx, leaseImportRows, t).select(and(eq(leaseImportRows.batchId, b.id), inArray(leaseImportRows.status, ["ready", "needs_review", "approved"])));
+      const ok = open.filter((r) => r.status === "approved" || !approveBlock(serItem(r))).map((r) => r.id);
+      if (!ok.length) throw leaseInvalid("No lease can be created yet: fix the errors first.");
+      await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, inArray(leaseImportRows.id, ok));
       await tenantScoped(tx, leaseImportBatches, t).update({ status: "committing", progress: 0, committedBy: u.id }, eq(leaseImportBatches.id, b.id));
       await this.outbox.add(tx, { type: "leases.intake_commit", payload: { tenantId: t, batchId: b.id, itemIds: null, requestedBy: u.id } });
       await audit(tx, this.audit, "intake.commit", "leases.intake", b.id, { code });
@@ -302,9 +305,14 @@ export class LeasesIntakeService {
     const t = tid(u);
     const b = await this.tx.run(async (tx) => {
       const b = await this.batch(tx, t, code);
-      const it = serItem(await this.item(tx, t, b, id));
+      const it = serItem(await this.item(tx, t, b, id, true));
+      if (it.status !== "created") await requireSetup(tx, t);
       if (it.status === "created" && it.leaseId) return { ...b, done: it.leaseId };
-      if (it.status !== "approved") throw leaseInvalid("Approve this lease first.");
+      if (it.status !== "approved") {  // confirming or editing approves it: no separate approve step
+        const why = approveBlock(it);
+        if (why) throw leaseInvalid(why);
+        await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, eq(leaseImportRows.id, Number(id)));
+      }
       return b;
     });
     if ("done" in b) return { leaseId: b.done };

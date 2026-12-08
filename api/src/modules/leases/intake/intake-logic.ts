@@ -61,9 +61,6 @@ export function approveBlock(it: Item): string | null {
   if (it.status === "error" && it.message) return it.message;
   const errs = it.issues.filter((i) => i.level === "error");
   if (errs.length) return `Fix ${errs.length} error${errs.length > 1 ? "s" : ""} first: ${errs[0].message}`;
-  const all = [...Object.entries(it.fields), ...Object.entries(it.arrays).flatMap(([n, rows]) => rows.flatMap((r, i) => Object.entries(r).map(([k, v]) => [`${n}[${i}].${k}`, v] as const)))];
-  const low = all.filter(([, v]) => v.confidence === "low" && v.source !== "user").map(([k]) => k);
-  if (low.length) return `Confirm the low-confidence field${low.length > 1 ? "s" : ""} first: ${low.slice(0, 5).join(", ")}.`;
   return null;
 }
 

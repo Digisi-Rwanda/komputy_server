@@ -8,9 +8,9 @@ const item = (o: Partial<Item> = {}): Item => ({
   ...o,
 });
 
-test("approval is blocked by errors and unconfirmed low-confidence fields", () => {
+test("only errors block approval; low confidence is a preview hint", () => {
   expect(approveBlock(item({ issues: [{ field: "end_date", level: "error", message: "End date must be after commencement." }] }))).toMatch(/Fix 1 error first/);
-  expect(approveBlock(item())).toMatch(/lessor, payments\[0\]\.amount/);
+  expect(approveBlock(item())).toBeNull();
   expect(approveBlock(item({ status: "error", message: "AI is off" }))).toBe("AI is off");
   const ok = applyPatch(item(), { fields: { lessor: "Acme" }, arrays: { payments: [{ amount: "100", from: "2027-01-01" }] } });
   expect(approveBlock(item(ok))).toBeNull();
