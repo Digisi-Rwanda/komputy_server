@@ -39,6 +39,8 @@ export const LeasesIntakeParsePayload = z.object({ tenantId: z.string().min(1).m
 export const LeasesIntakeParseResult = z.object({ items: z.number().int().min(0), errors: z.number().int().min(0) }).strict();
 export const LeasesReportPayload = z.object({ tenantId: z.string().min(1).max(64), reportKind: z.enum(["portfolio","lease_schedule","reconciliation","roll_forward","maturity","current_split","disclosure"]), period: z.string().regex(/^\d{4}-\d{2}$/).nullable(), leaseId: z.string().nullable(), requestedBy: z.string().nullable(), fileId: z.string().max(26).nullable().optional() }).strict();
 export const LeasesReportResult = z.object({ fileId: z.string().nullable(), data: z.record(z.string(), z.unknown()).nullable() }).strict();
+export const LeasesRulebookExtractPayload = z.object({ uploadId: z.string().min(1).max(64), requestedBy: z.string().min(1).max(64) }).strict();
+export const LeasesRulebookExtractResult = z.object({ proposals: z.number().int().min(0) }).strict();
 export const LeasesVerifyBooksPayload = z.object({ tenantId: z.string().nullable().optional(), requestedBy: z.string().nullable().optional() }).strict();
 export const LeasesVerifyBooksResult = z.object({ checked: z.number().int().min(0), flagged: z.number().int().min(0) }).strict();
 export const NotifyDispatchPayload = z.object({ tenantId: z.string().nullable(), event: z.string(), data: z.record(z.string(), z.unknown()) }).strict();
@@ -66,6 +68,7 @@ export const JOBS = {
   "leases.intake_extract": { queue: "leases", retry: true, payload: LeasesIntakeExtractPayload, result: LeasesIntakeExtractResult },
   "leases.intake_parse": { queue: "leases", retry: true, payload: LeasesIntakeParsePayload, result: LeasesIntakeParseResult },
   "leases.report": { queue: "leases", retry: true, payload: LeasesReportPayload, result: LeasesReportResult },
+  "leases.rulebook_extract": { queue: "leases", retry: false, payload: LeasesRulebookExtractPayload, result: LeasesRulebookExtractResult },
   "leases.verify_books": { queue: "leases", retry: true, payload: LeasesVerifyBooksPayload, result: LeasesVerifyBooksResult },
   "notify.dispatch": { queue: "default", retry: true, payload: NotifyDispatchPayload, result: NotifyDispatchResult },
   "platform.purge_tenant": { queue: "ecl-io", retry: true, payload: PlatformPurgeTenantPayload, result: PlatformPurgeTenantResult },

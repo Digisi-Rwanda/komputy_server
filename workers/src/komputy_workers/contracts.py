@@ -277,6 +277,17 @@ class LeasesReportResult(BaseModel):
     data: dict[str, Any] | None
 
 
+class LeasesRulebookExtractPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    uploadId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    requestedBy: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
+class LeasesRulebookExtractResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    proposals: Annotated[int, Field(ge=0)]
+
+
 class LeasesVerifyBooksPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tenantId: str | None | None = None
@@ -333,6 +344,7 @@ JOBS: dict[str, tuple[type[BaseModel], type[BaseModel]]] = {
     "leases.intake_extract": (LeasesIntakeExtractPayload, LeasesIntakeExtractResult),
     "leases.intake_parse": (LeasesIntakeParsePayload, LeasesIntakeParseResult),
     "leases.report": (LeasesReportPayload, LeasesReportResult),
+    "leases.rulebook_extract": (LeasesRulebookExtractPayload, LeasesRulebookExtractResult),
     "leases.verify_books": (LeasesVerifyBooksPayload, LeasesVerifyBooksResult),
     "notify.dispatch": (NotifyDispatchPayload, NotifyDispatchResult),
     "platform.purge_tenant": (PlatformPurgeTenantPayload, PlatformPurgeTenantResult),
@@ -358,6 +370,7 @@ QUEUE_OF: dict[str, str] = {
     "leases.intake_extract": "leases",
     "leases.intake_parse": "leases",
     "leases.report": "leases",
+    "leases.rulebook_extract": "leases",
     "leases.verify_books": "leases",
     "notify.dispatch": "default",
     "platform.purge_tenant": "ecl-io",
@@ -383,6 +396,7 @@ RETRY: dict[str, bool] = {
     "leases.intake_extract": True,
     "leases.intake_parse": True,
     "leases.report": True,
+    "leases.rulebook_extract": False,
     "leases.verify_books": True,
     "notify.dispatch": True,
     "platform.purge_tenant": True,

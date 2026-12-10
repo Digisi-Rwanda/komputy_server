@@ -15,7 +15,7 @@ JOB_MODULES = [
         f"komputy_workers.ecl.{m}"
         for m in ("validate", "preview", "compute", "workbooks", "reports", "bundle", "sample")
     ),
-    *(f"komputy_workers.leases.{m}" for m in ("calculate", "events", "imports", "intake.jobs", "close", "reports", "books")),
+    *(f"komputy_workers.leases.{m}" for m in ("calculate", "events", "imports", "intake.jobs", "close", "reports", "books", "rulebook")),
     "komputy_workers.platform.purge",
 ]
 

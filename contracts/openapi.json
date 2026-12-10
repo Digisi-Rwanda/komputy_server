@@ -19053,6 +19053,238 @@
         ]
       }
     },
+    "/api/leases/register/cpi": {
+      "get": {
+        "operationId": "LeasesRegisterController_cpi",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "counterparty": {
+                            "type": "string"
+                          },
+                          "rev": {
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "frequency": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "steps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "type": "string"
+                                },
+                                "amount": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "amount"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "baseAmount": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "endDate": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "linked": {
+                            "type": "boolean"
+                          },
+                          "indexName": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "indexBase": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "baseRent": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "lastUpdate": {
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "pending": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "code",
+                          "name",
+                          "counterparty",
+                          "rev",
+                          "currency",
+                          "frequency",
+                          "steps",
+                          "baseAmount",
+                          "endDate",
+                          "linked",
+                          "indexName",
+                          "indexBase",
+                          "baseRent",
+                          "lastUpdate",
+                          "pending"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesRegister"
+        ]
+      },
+      "post": {
+        "operationId": "LeasesRegisterController_cpiUpdate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CpiDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "submitted": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "rev": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "rev"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "failed": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "message"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "submitted",
+                        "failed"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesRegister"
+        ]
+      }
+    },
     "/api/leases/register/submit": {
       "post": {
         "operationId": "LeasesRegisterController_bulkSubmit",
@@ -22121,6 +22353,34 @@
                                 "status": {
                                   "type": "string"
                                 },
+                                "action": {
+                                  "type": "string",
+                                  "enum": [
+                                    "create",
+                                    "amend"
+                                  ]
+                                },
+                                "target": {
+                                  "nullable": true,
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "code",
+                                    "name"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "documentId": {
                                   "nullable": true,
                                   "type": "string"
@@ -22370,6 +22630,7 @@
                                 "ref",
                                 "name",
                                 "status",
+                                "action",
                                 "documentId",
                                 "fileName",
                                 "fields",
@@ -23019,6 +23280,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -23268,6 +23557,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -23477,6 +23767,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -23726,6 +24044,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -23935,6 +24254,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -24184,6 +24531,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -24364,6 +24712,34 @@
                         "status": {
                           "type": "string"
                         },
+                        "action": {
+                          "type": "string",
+                          "enum": [
+                            "create",
+                            "amend"
+                          ]
+                        },
+                        "target": {
+                          "nullable": true,
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "code",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
                         "documentId": {
                           "nullable": true,
                           "type": "string"
@@ -24613,6 +24989,7 @@
                         "ref",
                         "name",
                         "status",
+                        "action",
                         "documentId",
                         "fileName",
                         "fields",
@@ -24693,6 +25070,34 @@
                         "status": {
                           "type": "string"
                         },
+                        "action": {
+                          "type": "string",
+                          "enum": [
+                            "create",
+                            "amend"
+                          ]
+                        },
+                        "target": {
+                          "nullable": true,
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "code": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "code",
+                            "name"
+                          ],
+                          "additionalProperties": false
+                        },
                         "documentId": {
                           "nullable": true,
                           "type": "string"
@@ -24942,6 +25347,7 @@
                         "ref",
                         "name",
                         "status",
+                        "action",
                         "documentId",
                         "fileName",
                         "fields",
@@ -24983,6 +25389,16 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "",
@@ -25194,6 +25610,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -25443,6 +25887,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -25491,6 +25936,16 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "",
@@ -25642,6 +26097,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -25891,6 +26374,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -26090,6 +26574,34 @@
                               "status": {
                                 "type": "string"
                               },
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "create",
+                                  "amend"
+                                ]
+                              },
+                              "target": {
+                                "nullable": true,
+                                "type": "object",
+                                "properties": {
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "code": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "code",
+                                  "name"
+                                ],
+                                "additionalProperties": false
+                              },
                               "documentId": {
                                 "nullable": true,
                                 "type": "string"
@@ -26339,6 +26851,7 @@
                               "ref",
                               "name",
                               "status",
+                              "action",
                               "documentId",
                               "fileName",
                               "fields",
@@ -32480,6 +32993,902 @@
           "SupportSessions"
         ]
       }
+    },
+    "/api/platform/rulebook": {
+      "get": {
+        "operationId": "PlatformRulebookController_all",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "today": {
+                          "type": "string"
+                        },
+                        "rules": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "number"
+                              },
+                              "framework": {
+                                "type": "string"
+                              },
+                              "ref": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "summary": {
+                                "type": "string"
+                              },
+                              "params": {
+                                "type": "object",
+                                "additionalProperties": {}
+                              },
+                              "applies": {
+                                "type": "string"
+                              },
+                              "change": {
+                                "type": "string"
+                              },
+                              "effectiveFrom": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "uploadId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "quote": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "page": {
+                                "nullable": true,
+                                "type": "number"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              },
+                              "approvedAt": {
+                                "nullable": true,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "key",
+                              "version",
+                              "framework",
+                              "ref",
+                              "title",
+                              "summary",
+                              "params",
+                              "applies",
+                              "change",
+                              "effectiveFrom",
+                              "status",
+                              "source",
+                              "uploadId",
+                              "quote",
+                              "page",
+                              "createdAt",
+                              "approvedAt"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "inForce": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "uploads": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "fileName": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "message": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "proposals": {
+                                "type": "number"
+                              },
+                              "model": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "cost": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "fileName",
+                              "status",
+                              "message",
+                              "proposals",
+                              "model",
+                              "cost",
+                              "createdAt"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "today",
+                        "rules",
+                        "inForce",
+                        "uploads"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/rules": {
+      "post": {
+        "operationId": "PlatformRulebookController_draft",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleDraftDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/rules/{id}": {
+      "patch": {
+        "operationId": "PlatformRulebookController_patch",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RulePatchDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/rules/{id}/approve": {
+      "post": {
+        "operationId": "PlatformRulebookController_approve",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/rules/{id}/reject": {
+      "post": {
+        "operationId": "PlatformRulebookController_reject",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/uploads": {
+      "post": {
+        "operationId": "PlatformRulebookController_upload",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleUploadDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "uploadId": {
+                          "type": "string"
+                        },
+                        "partSize": {
+                          "type": "number"
+                        },
+                        "urls": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/uploads/{id}/complete": {
+      "post": {
+        "operationId": "PlatformRulebookController_complete",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleCompleteDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/platform/rulebook/uploads/{id}/file": {
+      "get": {
+        "operationId": "PlatformRulebookController_file",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "fileName": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url",
+                        "fileName"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "PlatformRulebook"
+        ]
+      }
+    },
+    "/api/leases/rulebook": {
+      "get": {
+        "operationId": "LeasesRulebookController_current",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "today": {
+                          "type": "string"
+                        },
+                        "rules": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "number"
+                              },
+                              "framework": {
+                                "type": "string"
+                              },
+                              "ref": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "summary": {
+                                "type": "string"
+                              },
+                              "params": {
+                                "type": "object",
+                                "additionalProperties": {}
+                              },
+                              "applies": {
+                                "type": "string"
+                              },
+                              "change": {
+                                "type": "string"
+                              },
+                              "effectiveFrom": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "uploadId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "quote": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "page": {
+                                "nullable": true,
+                                "type": "number"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              },
+                              "approvedAt": {
+                                "nullable": true,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "key",
+                              "version",
+                              "framework",
+                              "ref",
+                              "title",
+                              "summary",
+                              "params",
+                              "applies",
+                              "change",
+                              "effectiveFrom",
+                              "status",
+                              "source",
+                              "uploadId",
+                              "quote",
+                              "page",
+                              "createdAt",
+                              "approvedAt"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "upcoming": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "number"
+                              },
+                              "framework": {
+                                "type": "string"
+                              },
+                              "ref": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "summary": {
+                                "type": "string"
+                              },
+                              "params": {
+                                "type": "object",
+                                "additionalProperties": {}
+                              },
+                              "applies": {
+                                "type": "string"
+                              },
+                              "change": {
+                                "type": "string"
+                              },
+                              "effectiveFrom": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "source": {
+                                "type": "string"
+                              },
+                              "uploadId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "quote": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "page": {
+                                "nullable": true,
+                                "type": "number"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              },
+                              "approvedAt": {
+                                "nullable": true,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "key",
+                              "version",
+                              "framework",
+                              "ref",
+                              "title",
+                              "summary",
+                              "params",
+                              "applies",
+                              "change",
+                              "effectiveFrom",
+                              "status",
+                              "source",
+                              "uploadId",
+                              "quote",
+                              "page",
+                              "createdAt",
+                              "approvedAt"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "today",
+                        "rules",
+                        "upcoming"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesRulebook"
+        ]
+      }
     }
   },
   "info": {
@@ -32764,6 +34173,10 @@
         "type": "object",
         "properties": {}
       },
+      "CpiDto": {
+        "type": "object",
+        "properties": {}
+      },
       "BulkSubmitDto": {
         "type": "object",
         "properties": {}
@@ -32805,6 +34218,10 @@
         "properties": {}
       },
       "PatchItemDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "ConfirmDto": {
         "type": "object",
         "properties": {}
       },
@@ -32901,6 +34318,22 @@
         "properties": {}
       },
       "SupportDecisionDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RuleDraftDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RulePatchDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RuleUploadDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "RuleCompleteDto": {
         "type": "object",
         "properties": {}
       }

@@ -26,6 +26,7 @@ import { LeasesJournalsModule } from "./leases/journals/leases-journals.module";
 import { LeasesReportsModule } from "./leases/reports/leases-reports.module";
 import { LeasesInboxModule } from "./leases/inbox/leases-inbox.module";
 import { PlatformModule } from "./platform/platform.module";
+import { RulebookModule } from "./rulebook/rulebook.module";
 import { AuthWorkerModule } from "./auth/auth.worker.module";
 import { AccountWorkerModule } from "./account/account.worker.module";
 import { WorkspacesWorkerModule } from "./workspaces/workspaces.worker.module";
@@ -81,6 +82,7 @@ export const FEATURE_MODULES = [
   LeasesReportsModule,
   LeasesInboxModule,
   PlatformModule,
+  RulebookModule,
 ];
 
 export const WORKER_FEATURE_MODULES = [

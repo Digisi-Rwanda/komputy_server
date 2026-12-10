@@ -238,6 +238,19 @@ def version_ns(**kw: Any) -> SimpleNamespace:
     return SimpleNamespace(**{**base, **kw})
 
 
+async def short_term_errors(conn: AsyncConnection, cd: str, ed: str, a: dict[str, Any]) -> dict[str, str]:
+    """IFRS 16 Appendix A, as the rulebook in force at commencement states it: a short term, and no purchase option."""
+    from komputy_workers.leases.rules import params
+
+    p = await params(conn, "short_term_exemption", cd)
+    months = months_between(cd, add_days(ed, 1))
+    if months > D(p["maxTermMonths"]):
+        return {"exemption": f"A short-term lease runs {p['maxTermMonths']} months or less (IFRS 16 Appendix A). This one runs {months:.1f} months."}
+    if not p.get("purchaseOptionAllowed") and (a.get("purchaseOption") or {}).get("exists"):
+        return {"exemption": "A lease with a purchase option can't be short-term (IFRS 16 Appendix A)."}
+    return {}
+
+
 async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[Any]) -> dict[str, str]:
     """S:461-540, same keys and messages as the web wizard."""
     e: dict[str, str] = {}
@@ -294,6 +307,8 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["exemption"] = "Answer this question."
         if exempt and not (a.get("exemptionRationale") or "").strip():
             e["exemptionRationale"] = "Explain why the exemption applies."
+        if a.get("exemption") == "short_term" and is_iso_date(cd) and is_iso_date(ed):
+            e.update(await short_term_errors(conn, cd, ed, a))  # pyright: ignore[reportArgumentType]
         for i, o in enumerate(a.get("options") or []):
             if o.get("reasonablyCertain") is None:
                 e[f"option{i}"] = "Say whether this option is reasonably certain."
