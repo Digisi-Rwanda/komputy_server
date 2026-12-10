@@ -6,8 +6,7 @@ import { Route } from "@/core/http/route";
 import { CompleteIn, UploadIn, UploadOut } from "../common";
 import {
   AddEventDto, AuditOut, BulkSubmitDto, BulkSubmitOut, PreviewOut, CalcOut, CounterpartiesOut, CounterpartyDto, CreatedOut, CreateDto, DecisionDto, DocOut, DupOut, EventDto, IdOut, LeaseOut, ListOut, ListQueryDto, OkOut, PatchDto,
-  RateOut, RateOverrideDto, RateQueryDto, RevDto, RevOut, ScheduleOut, SubmitDto, UrlOut, VersionsOut, ViewDto, ViewsOut,
-} from "./leases-register.dto";
+  RateOut, RateOverrideDto, RateQueryDto, RevDto, RevOut, ScheduleOut, SubmitDto, UrlOut, VersionsOut, ViewDto, ViewsOut, CpiOut, CpiDto } from "./leases-register.dto";
 import { LeasesRegisterService } from "./leases-register.service";
 
 class UploadDto extends dto(UploadIn) {}
@@ -41,6 +40,14 @@ export class LeasesRegisterController {
   @Post("counterparties")
   @Route({ auth: "user", permission: "leases.prepare", out: IdOut, status: 201 })
   addCounterparty(@Body() b: CounterpartyDto, @CurrentUser() u: SessionUser) { return this.svc.addCounterparty(u, b.name, b.vendorRef); }
+
+  @Get("cpi")
+  @Route({ auth: "user", permission: "leases.view", out: CpiOut })
+  cpi(@CurrentUser() u: SessionUser) { return this.svc.cpiLeases(u); }
+
+  @Post("cpi")
+  @Route({ auth: "user", permission: "leases.prepare", out: BulkSubmitOut })
+  cpiUpdate(@Body() b: CpiDto, @CurrentUser() u: SessionUser) { return this.svc.cpiUpdate(u, b); }
 
   @Post("submit")
   @Route({ auth: "user", permission: "leases.prepare", out: BulkSubmitOut })

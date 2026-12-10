@@ -28,6 +28,19 @@ export const EventIn = z.object({
 export class EventDto extends dto(EventIn) {}
 export class AddEventDto extends dto(EventIn.extend({ approverId: z.string().max(26) })) {}
 
+/** Inflation (CPI) update: every active capitalised lease, with what it is linked to (from intake) and its rent today. */
+export const CpiOut = z.array(z.object({
+  id: z.string(), code: z.string(), name: z.string(), counterparty: z.string(), rev: z.number(), currency: z.string(), frequency: z.string().nullable(),
+  steps: z.array(z.object({ from: z.string(), amount: z.string() })), baseAmount: z.string().nullable(), endDate: z.string().nullable(),
+  linked: z.boolean(), indexName: z.string().nullable(), indexBase: z.string().nullable(), baseRent: z.string().nullable(), lastUpdate: z.string().nullable(), pending: z.boolean(),
+}));
+/** One effective date and reason for many leases; the client sends them in small groups (each lease is a calculation). */
+export const CpiIn = z.object({
+  effectiveDate: z.string().max(10), reason: z.string().min(3).max(2000), approverId: z.string().max(26),
+  items: z.array(z.object({ id: z.string().max(26), rev, newAmount: decimal })).min(1).max(25),
+});
+export class CpiDto extends dto(CpiIn) {}
+
 
 
 export const RegisterRow = z.object({

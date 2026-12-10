@@ -19,6 +19,7 @@ import {
   leaseEntities,
   leases,
   leaseSavedViews,
+  leasePaymentLines,
   leaseVersions,
 } from "@/db/schema";
 import {
@@ -982,6 +983,58 @@ export class LeasesRegisterService {
       );
       return { rev: r };
     });
+  }
+
+  // ─── Inflation (CPI) update across leases ──────────────────────────────────
+
+  /** Active, capitalised leases with their rent steps and, where intake recorded it, the index and base they follow. */
+  cpiLeases(u: SessionUser) {
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const [ls, vs, cps, lines] = [
+        await tenantScoped(tx, leases, t).select().orderBy(asc(leases.code)),
+        await tenantScoped(tx, leaseVersions, t).select().orderBy(asc(leaseVersions.n)),
+        await tenantScoped(tx, leaseCounterparties, t).select(),
+        await tenantScoped(tx, leasePaymentLines, t).select(eq(leasePaymentLines.kind, "index_linked")),
+      ];
+      const cp = new Map(cps.map((c) => [c.id, c.name]));
+      const byLease = new Map<string, VersionRow[]>();
+      for (const v of vs) byLease.set(v.leaseId, [...(byLease.get(v.leaseId) ?? []), v]);
+      const now = today();
+      return ls.flatMap((l) => {
+        const lv = byLease.get(l.id) ?? [], ch = chainOf(lv), last = ch[ch.length - 1];
+        if (!last || isExempt(ch[0])) return [];
+        const terms = (last.terms ?? {}) as { endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
+        if (last.event === "termination" || (terms.endDate && terms.endDate < now) || !terms.paymentRule?.amount) return [];
+        const ids = new Set(lv.map((v) => v.id)), line = lines.find((x) => ids.has(x.versionId));
+        const updates = ch.filter((v) => v.event === "index");
+        return [{
+          id: l.id, code: l.code, name: l.name, counterparty: cp.get(l.counterpartyId) ?? "", rev: l.rev, currency: l.currency,
+          frequency: terms.paymentRule.frequency ?? null, steps: terms.paymentRule.amountSteps ?? [], baseAmount: terms.paymentRule.amount ?? null,
+          endDate: terms.endDate ?? null, linked: !!line, indexName: line?.indexName ?? null, indexBase: line?.indexBase ?? null,
+          baseRent: line ? String(line.amount) : null, lastUpdate: updates.length ? String(updates[updates.length - 1].effectiveDate) : null, pending: !!pendingOf(lv),
+        }];
+      });
+    });
+  }
+
+  /** One CPI update for many leases: an index event per lease, each to the same reviewer; one stale lease doesn't stop the rest. */
+  async cpiUpdate(u: SessionUser, b: { effectiveDate: string; reason: string; approverId: string; items: { id: string; rev: number; newAmount: string }[] }) {
+    need.prepare(u);
+    const t = tid(u);
+    if (!isIsoDate(b.effectiveDate)) throw leaseInvalid("Choose the date the new rents apply from.", "effectiveDate");
+    if (b.approverId === u.id) throw leaseForbidden("You can't approve your own change. Choose someone else.");
+    if (!(await this.tx.run(async (tx) => (await approverIds(tx, t)).has(b.approverId)))) throw leaseInvalid("Choose a reviewer or administrator.", "approver");
+    const submitted: { id: string; rev: number }[] = [], failed: { id: string; message: string }[] = [];
+    for (const it of b.items)
+      try {
+        const r = await this.addEvent(u, it.id, { rev: it.rev, event: "index", effectiveDate: b.effectiveDate, reason: b.reason, newAmount: it.newAmount }, b.approverId);
+        submitted.push({ id: it.id, rev: r.rev });
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        failed.push({ id: it.id, message: e.message });
+      }
+    return { submitted, failed };
   }
 
   // ─── Events: preview (Python, nothing saved) then create + calculate + submit ─
