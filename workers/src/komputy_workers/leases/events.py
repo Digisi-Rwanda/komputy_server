@@ -6,10 +6,14 @@ from komputy_workers.contracts import LeasesEventPreviewPayload
 from komputy_workers.leases.common import (
     D,
     chain_of,
+    curve_rate,
     day_count,
+    in_force,
     is_exempt,
     load,
     segment_inputs,
+    setup_versions,
+    term_years,
     validate_version,
     version_ns,
 )
@@ -51,6 +55,15 @@ def event_version(vs: list[Any], ev: dict[str, Any]) -> tuple[Any, dict[str, str
     ), {}
 
 
+async def revised_rate(conn: Any, lease: Any, v: Any) -> dict[str, Any]:
+    """No rate given for a modification or term change: the curve rate in force on the effective date for the remaining
+    term (IFRS 16.39-40 and 45 remeasure with a revised rate at that date)."""
+    eff = v.effective_date.isoformat()
+    curve = in_force(await setup_versions(conn, lease.tenant_id, "curves"), eff)
+    yrs = term_years(eff, v.terms["endDate"])
+    return {"value": curve_rate(curve, lease.currency, yrs) or "", "source": "curve", "curveVersion": curve.version if curve else None, "termYears": yrs}
+
+
 def draft_of(v: Any) -> dict[str, Any]:
     """The version fields N3 inserts for start_event (web shapes)."""
     return {
@@ -76,6 +89,8 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         if not ch or is_exempt(ch[0]):
             return {**empty, "errors": {"event": "Events apply to capitalised leases only."}}
         v, errs = event_version(vs, payload.event)
+        if v is not None and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
+            v.rate = await revised_rate(conn, lease, v)
         errs = errs or await validate_version(conn, lease, v, vs)
         if errs:
             return {**empty, "errors": errs}

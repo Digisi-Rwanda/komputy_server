@@ -4,6 +4,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, ne, sum } from "drizzle-orm";
 import type { z } from "zod";
 import { ENV, type Env } from "@/core/config/env";
+import { AppError } from "@/core/http/errors";
 import { AuditService } from "@/core/db/audit";
 import type { Tx } from "@/core/db/db";
 import { newId } from "@/core/db/ids";
@@ -13,15 +14,17 @@ import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { RealtimeService } from "@/core/realtime/realtime.service";
 import { StorageService } from "@/core/storage/storage.service";
-import { files, leaseEntities, leaseImportBatches, leaseImportRows, tenants } from "@/db/schema";
+import { files, leaseDocuments, leaseEntities, leaseImportBatches, leaseImportRows, leases, leaseVersions, tenants } from "@/db/schema";
 import { audit, completeUpload, entityOf, iso, leaseInvalid, leaseNotFound, need, presignUpload, putDownload, requireSetup, tid } from "../common";
 import { LeasesPyJobs } from "../py-jobs";
 import { LeasesImportsService } from "../imports/leases-imports.service";
+import { LeasesRegisterService } from "../register/leases-register.service";
 import type { CompleteAllIn, CreateIn, MappingIn, MODELS, PatchItemIn } from "./leases-intake.dto";
 import { FIELDS, PRESETS } from "./fields";
-import { applyPatch, approveBlock, counts, providers, serItem } from "./intake-logic";
+import { applyPatch, approveBlock, counts, eventOf, type Item, providers, serItem } from "./intake-logic";
 
 type Batch = typeof leaseImportBatches.$inferSelect;
+type Row = typeof leaseImportRows.$inferSelect;
 type FileRef = { fileId: string; name: string; size: number; contentType: string; sha256: string };
 const KINDS = ["sheet", "documents"] as const;
 const SHEET = /\.(csv|xlsx|xlsm)$/i, DOC = /\.(pdf|docx?|odt|rtf|png|jpe?g|webp)$/i;
@@ -33,12 +36,15 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
  * documents: one item + leases.intake_extract per file) -> review (PUT mapping re-parses, PATCH item re-checks via
  * leases.intake_check, approve) -> commit (committing; leases.intake_commit -> done). Python owns parsing, extraction,
  * checks and drafts; Nest owns the states. Rows live in lease_import_batches/rows with kind sheet|documents.
+ * An item with action "amend" changes the lease in lease_id: confirming it records that change through the register's
+ * event flow (preview, new version, calculate, submit to a reviewer), the same as a change made on the lease page.
  */
 @Injectable()
 export class LeasesIntakeService {
   constructor(
     private readonly tx: TxService, private readonly outbox: OutboxService, private readonly audit: AuditService, private readonly storage: StorageService,
-    private readonly rt: RealtimeService, private readonly py: LeasesPyJobs, private readonly imports: LeasesImportsService, @Inject(ENV) private readonly env: Env,
+    private readonly rt: RealtimeService, private readonly py: LeasesPyJobs, private readonly imports: LeasesImportsService, private readonly register: LeasesRegisterService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   private changed(t: string, code: string) { return this.rt.emit({ tenantId: t }, "leases.intake", { code }).catch(() => null); }
@@ -59,8 +65,17 @@ export class LeasesIntakeService {
     return r;
   }
 
+  /** Items with the lease each change applies to (code and name, for the review screen). */
+  private async withTargets(tx: Tx, t: string, rs: Row[]) {
+    const ids = [...new Set(rs.filter((r) => r.action === "amend" && r.leaseId).map((r) => r.leaseId!))];
+    const ls = ids.length ? await tenantScoped(tx, leases, t).select(inArray(leases.id, ids)) : [];
+    const by = new Map(ls.map((l) => [l.id, { id: l.id, code: l.code, name: l.name }]));
+    return rs.map((r) => ({ ...serItem(r), ...(r.action === "amend" && { target: (r.leaseId && by.get(r.leaseId)) || null }) }));
+  }
+
   private async ser(tx: Tx, t: string, bs: Batch[], withItems: boolean) {
     const rs = bs.length ? await tenantScoped(tx, leaseImportRows, t).select(inArray(leaseImportRows.batchId, bs.map((b) => b.id))).orderBy(asc(leaseImportRows.row)) : [];
+    const items = withItems ? await this.withTargets(tx, t, rs) : [];
     return bs.map((b) => {
       const mine = rs.filter((r) => r.batchId === b.id);
       const sheets = b.sheets as unknown[];
@@ -68,7 +83,7 @@ export class LeasesIntakeService {
         code: b.code, kind: b.kind as (typeof KINDS)[number], status: b.status, progress: b.progress, total: mine.length, createdAt: iso(b.createdAt) ?? "", createdBy: b.createdBy,
         fileNames: (b.files as FileRef[]).map((f) => f.name), counts: counts(mine), preset: b.preset,
         ...(b.kind === "sheet" && sheets.length && { mapping: sheets as never }),
-        ...(withItems && { items: mine.map(serItem) }),
+        ...(withItems && { items: items.filter((i) => mine.some((r) => String(r.id) === i.id)) }),
       };
     });
   }
@@ -235,13 +250,49 @@ export class LeasesIntakeService {
       const it = serItem(r);
       if (["created", "extracting"].includes(it.status)) throw leaseInvalid("This item can't be edited now.");
       const { fields, arrays } = applyPatch(it, body);
-      await tenantScoped(tx, leaseImportRows, t).update({ fields, arrays, status: "needs_review" }, eq(leaseImportRows.id, r.id));
+      let target = {};
+      if (body.leaseId) {  // the user picked the lease this document changes: the check job validates it
+        const [l] = await tenantScoped(tx, leases, t).select(eq(leases.id, body.leaseId));
+        if (!l) throw leaseNotFound("Lease not found.");
+        fields.document_kind = { value: "amendment", source: "user" };
+        target = { action: "amend", leaseId: l.id };
+      }
+      await tenantScoped(tx, leaseImportRows, t).update({ fields, arrays, status: "needs_review", ...target }, eq(leaseImportRows.id, r.id));
       await audit(tx, this.audit, "intake.edit", "leases.intake", b.id, { code, item: id, fields: body.fields, arrays: body.arrays });
       return b;
     });
     await this.py.run("leases.intake_check", { tenantId: t, batchId: b.id, itemId: Number(id) });
     await this.changed(t, code);
-    return this.tx.run(async (tx) => serItem(await this.item(tx, t, b, id)));
+    return this.tx.run(async (tx) => (await this.withTargets(tx, t, [await this.item(tx, t, b, id)]))[0]);
+  }
+
+  /**
+   * Records one amendment item as a change on its lease and sends it to the reviewer (throws an AppError when the change
+   * can't be recorded: no lease chosen, a change already pending, the engine's own checks). The document is filed on the lease.
+   */
+  private async recordChange(u: SessionUser, t: string, b: Batch, r: Row, approverId: string | undefined) {
+    const it: Item = serItem(r);
+    if (!approverId) throw leaseInvalid("Choose who approves the change.", "approver");
+    if (!r.leaseId) throw leaseInvalid("Choose the lease this document changes.", "lease");
+    const lease = await this.tx.run(async (tx) => {
+      const [l] = await tenantScoped(tx, leases, t).select(eq(leases.id, r.leaseId!));
+      if (!l) throw leaseNotFound("The lease this document changes no longer exists.");
+      return l;
+    });
+    await this.register.addEvent(u, lease.id, eventOf(it, lease.rev), approverId);
+    await this.tx.run(async (tx) => {
+      await tenantScoped(tx, leaseImportRows, t).update({ status: "created", outcome: "amended", outcomeMessage: lease.code, message: null }, eq(leaseImportRows.id, r.id));
+      const [f] = r.documentId ? await tx.select().from(files).where(and(eq(files.id, r.documentId), eq(files.tenantId, t))) : [];
+      const [v] = await tenantScoped(tx, leaseVersions, t).select(eq(leaseVersions.leaseId, lease.id)).orderBy(desc(leaseVersions.n)).limit(1);
+      const [dup] = f ? await tenantScoped(tx, leaseDocuments, t).select(eq(leaseDocuments.sha256, f.sha256 ?? "")) : [];
+      if (f?.sha256 && v && !dup)
+        await tenantScoped(tx, leaseDocuments, t).insert({
+          id: newId(), leaseId: lease.id, versionN: v.n, name: f.filename ?? it.fileName ?? "amendment", size: f.size ?? 0, contentType: f.contentType ?? "application/octet-stream",
+          sha256: f.sha256, kind: "amendment", storageKey: f.key, uploadedBy: b.createdBy,
+        });
+      await audit(tx, this.audit, "intake.change", "leases.intake", b.id, { code: b.code, item: it.id, leaseId: lease.id, lease: lease.code, event: it.fields.change_kind?.value });
+    });
+    return lease;
   }
 
   async approve(u: SessionUser, code: string, id: string) {
@@ -278,31 +329,65 @@ export class LeasesIntakeService {
     return out;
   }
 
-  async commit(u: SessionUser, code: string) {
+  /** Confirm all: new leases become drafts (worker), changes go to the reviewer one by one (a failed one keeps its reason). */
+  async commit(u: SessionUser, code: string, approverId?: string) {
     need.prepare(u);
     const t = tid(u);
-    const out = await this.tx.run(async (tx) => {
+    const { b, creates, changes } = await this.tx.run(async (tx) => {
       await requireSetup(tx, t);
       const b = await this.batch(tx, t, code, true);
       if (b.status !== "review") throw leaseInvalid("Review the leases first.");
       // confirm all: every item without errors is approved here
       const open = await tenantScoped(tx, leaseImportRows, t).select(and(eq(leaseImportRows.batchId, b.id), inArray(leaseImportRows.status, ["ready", "needs_review", "approved"])));
-      const ok = open.filter((r) => r.status === "approved" || !approveBlock(serItem(r))).map((r) => r.id);
-      if (!ok.length) throw leaseInvalid("No lease can be created yet: fix the errors first.");
-      await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, inArray(leaseImportRows.id, ok));
+      const ok = open.filter((r) => r.status === "approved" || !approveBlock(serItem(r)));
+      if (!ok.length) throw leaseInvalid("Nothing can be confirmed yet: fix the errors first.");
+      const changes = ok.filter((r) => r.action === "amend"), creates = ok.filter((r) => r.action !== "amend");
+      if (changes.length && !approverId) throw leaseInvalid("Choose who approves the changes to existing leases.", "approver");
+      await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, inArray(leaseImportRows.id, ok.map((r) => r.id)));
       await tenantScoped(tx, leaseImportBatches, t).update({ status: "committing", progress: 0, committedBy: u.id }, eq(leaseImportBatches.id, b.id));
-      await this.outbox.add(tx, { type: "leases.intake_commit", payload: { tenantId: t, batchId: b.id, itemIds: null, requestedBy: u.id } });
-      await audit(tx, this.audit, "intake.commit", "leases.intake", b.id, { code });
-      return this.one(tx, t, { ...b, status: "committing", progress: 0 });
+      await audit(tx, this.audit, "intake.commit", "leases.intake", b.id, { code, leases: creates.length, changes: changes.length });
+      return { b, creates, changes };
+    });
+    let failed = 0;
+    for (const r of changes)
+      try {
+        await this.recordChange(u, t, b, r, approverId);
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        failed++;
+        await this.tx.run((tx) => tenantScoped(tx, leaseImportRows, t).update({ status: "error", outcome: "failed", message: e.message.slice(0, 500) }, eq(leaseImportRows.id, r.id)));
+      }
+    const out = await this.tx.run(async (tx) => {
+      const cur = await this.batch(tx, t, code, true);
+      if (creates.length) await this.outbox.add(tx, { type: "leases.intake_commit", payload: { tenantId: t, batchId: b.id, itemIds: null, requestedBy: u.id } });
+      else await tenantScoped(tx, leaseImportBatches, t).update({ status: "done", progress: 100, committedAt: new Date() }, eq(leaseImportBatches.id, b.id));
+      if (changes.length) await audit(tx, this.audit, "intake.changes", "leases.intake", b.id, { code, recorded: changes.length - failed, failed });
+      return this.one(tx, t, { ...cur, ...(creates.length ? { status: "committing", progress: 0 } : { status: "done", progress: 100 }) });
     });
     await this.changed(t, code);
     return out;
   }
 
   /** Single-contract prefill: one approved item -> one draft now (the wizard opens it at step 2). */
-  async draft(u: SessionUser, code: string, id: string) {
+  async draft(u: SessionUser, code: string, id: string, approverId?: string) {
     need.prepare(u);
     const t = tid(u);
+    const amend = await this.tx.run(async (tx) => {
+      const b = await this.batch(tx, t, code);
+      const r = await this.item(tx, t, b, id, true);
+      return r.action === "amend" ? { b, r } : null;
+    });
+    if (amend) {  // a change to an existing lease: straight to the reviewer, then the lease page shows it pending
+      const it = serItem(amend.r);
+      if (it.status === "created" && amend.r.leaseId) return { leaseId: amend.r.leaseId };
+      if (amend.b.status !== "review") throw leaseInvalid("This upload can't be confirmed now.");
+      const why = approveBlock(it);
+      if (why) throw leaseInvalid(why);
+      await this.tx.run((tx) => requireSetup(tx, t));
+      const lease = await this.recordChange(u, t, amend.b, amend.r, approverId);
+      await this.changed(t, code);
+      return { leaseId: lease.id };
+    }
     const b = await this.tx.run(async (tx) => {
       const b = await this.batch(tx, t, code);
       const it = serItem(await this.item(tx, t, b, id, true));

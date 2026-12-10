@@ -1,4 +1,6 @@
-"""Intake jobs on the leases queue: parse (sheets), extract (contracts), check (after a user edit), commit (drafts)."""
+"""Intake jobs on the leases queue: parse (sheets), extract (contracts), check (after a user edit), commit (drafts).
+A document that changes a lease already in Komputy becomes an item with action "amend" and lease_id the lease it changes;
+the API records it as a lease event (it needs a reviewer), so commit here only creates new leases."""
 
 import logging
 import os
@@ -14,7 +16,8 @@ from komputy_workers.contracts import (
     LeasesIntakeParsePayload,
 )
 from komputy_workers.leases.common import entity_of, notify, now
-from komputy_workers.leases.intake import empty_arrays
+from komputy_workers.leases.intake import empty_arrays, is_amendment
+from komputy_workers.leases.intake.amend import resolve, with_issues
 from komputy_workers.leases.intake.checks import check
 from komputy_workers.leases.intake.commit import commit_item
 from komputy_workers.leases.intake.documents import CONVERT, PDF, media_type, pages
@@ -207,15 +210,21 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
         last = max((x.row for x in await _items(conn, b.id)), default=0)
         for i, (fields, arrays) in enumerate(leases):
             issues, status = check(fields, arrays, joined, _currency(ent), scan)
-            ref = (fields.get("lease_ref") or {}).get("value") or (r.file_name or "").rsplit(".", 1)[0]
-            name = (fields.get("name") or {}).get("value") or ref
-            vals = {"ref": ref[:200], "name": name[:200], "fields": fields, "arrays": arrays, "issues": issues, "status": status, "message": None, **meta}
+            action, target = "create", None
+            if is_amendment(fields):
+                action = "amend"
+                target, more = await resolve(conn, p.tenantId, fields, None)
+                issues, status = issues + more, with_issues(status, more)
+            ref = (fields.get("lease_ref") or {}).get("value") or (fields.get("amends_ref") or {}).get("value") or (r.file_name or "").rsplit(".", 1)[0]
+            name = (fields.get("name") or {}).get("value") or (fields.get("change_summary") or {}).get("value") or ref
+            vals = {"ref": ref[:200], "name": name[:200], "fields": fields, "arrays": arrays, "issues": issues, "status": status, "message": None,
+                    "action": action, "lease_id": target, **meta}
             if i == 0:
                 await _set(conn, RT, r.id, **vals)
             else:  # a schedule or master agreement: one item per lease, same document
                 last += 1
                 await conn.execute(rt.insert().values(
-                    tenant_id=b.tenant_id, batch_id=b.id, row=last, values={}, action="create", document_id=r.document_id, file_name=r.file_name, **vals))
+                    tenant_id=b.tenant_id, batch_id=b.id, row=last, values={}, document_id=r.document_id, file_name=r.file_name, **vals))
         await _progress(conn, b)
     await publish(p.tenantId, "leases.intake", {"code": b.code})
     return {"leases": len(leases)}
@@ -234,8 +243,14 @@ async def intake_check(p: LeasesIntakeCheckPayload, ctx: JobContext) -> dict:
         ent = await entity_of(conn, p.tenantId)
         fields, arrays = r.fields or {}, {**empty_arrays(), **(r.arrays or {})}
         issues, status = check(fields, arrays, None, _currency(ent))
+        action, target = "create", None
+        if is_amendment(fields):  # the user can turn an item into a change (and pick the lease), or back
+            action = "amend"
+            target, more = await resolve(conn, p.tenantId, fields, r.lease_id if r.action == "amend" else None)
+            issues, status = issues + more, with_issues(status, more)
         ref = (fields.get("lease_ref") or {}).get("value") or r.ref
-        await _set(conn, RT, r.id, fields=fields, arrays=arrays, issues=issues, status=status, ref=ref, name=(fields.get("name") or {}).get("value") or r.name)
+        await _set(conn, RT, r.id, fields=fields, arrays=arrays, issues=issues, status=status, ref=ref, name=(fields.get("name") or {}).get("value") or r.name,
+                   action=action, lease_id=target)
     return {"status": status}
 
 
@@ -246,7 +261,7 @@ async def intake_check(p: LeasesIntakeCheckPayload, ctx: JobContext) -> dict:
 async def intake_commit(p: LeasesIntakeCommitPayload, ctx: JobContext) -> dict:
     async with tenant_tx(p.tenantId) as conn:
         b = await _batch(conn, p.tenantId, p.batchId)
-        rows = [r for r in await _items(conn, b.id, p.itemIds) if r.status == "approved"]
+        rows = [r for r in await _items(conn, b.id, p.itemIds) if r.status == "approved" and r.action != "amend"]
     created, failed, ids = 0, 0, []
     for r in rows:
         async with tenant_tx(p.tenantId) as conn:
@@ -264,6 +279,6 @@ async def intake_commit(p: LeasesIntakeCommitPayload, ctx: JobContext) -> dict:
         b = await _batch(conn, p.tenantId, p.batchId)
         if p.itemIds is None:
             await _set(conn, BT, b.id, status="done", progress=100, committed_at=now())
-            await notify(conn, b.tenant_id, b.created_by, f"Intake {b.code} finished", f"{created} drafts created, {failed} failed", f"/leases/new?mode=import&batch={b.code}")
+            await notify(conn, b.tenant_id, b.created_by, f"Intake {b.code} finished", f"{created} drafts created, {failed} failed", f"/leases/add?batch={b.code}")
     await publish(p.tenantId, "leases.intake", {"code": b.code})
     return {"created": created, "failed": failed, "leaseIds": ids}

@@ -3,11 +3,11 @@ import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
 import {
-  BatchesOut, BatchOut, CompleteAllDto, CreatedOut, CreateDto, DownloadOut, DraftOut, FieldsOut, FileOut, ItemOut, MappingDto, PatchItemDto, PresetsOut, SettingsOut,
+  BatchesOut, BatchOut, CompleteAllDto, ConfirmDto, CreatedOut, CreateDto, DownloadOut, DraftOut, FieldsOut, FileOut, ItemOut, MappingDto, PatchItemDto, PresetsOut, SettingsOut,
 } from "./leases-intake.dto";
 import { LeasesIntakeService } from "./leases-intake.service";
 
-/** /api/leases/intake (LEASE_INTAKE_API.md): spreadsheet import and contract upload into draft leases. */
+/** /api/leases/intake (LEASE_INTAKE_API.md): spreadsheets and contracts into draft leases, and amendments into changes on existing leases. */
 @Controller("leases/intake")
 export class LeasesIntakeController {
   constructor(private readonly svc: LeasesIntakeService) {}
@@ -66,7 +66,7 @@ export class LeasesIntakeController {
 
   @Post(":code/items/:id/draft")
   @Route({ auth: "user", permission: "leases.prepare", out: DraftOut })
-  draft(@Param("code") code: string, @Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.draft(u, code, id); }
+  draft(@Param("code") code: string, @Param("id") id: string, @Body() b: ConfirmDto, @CurrentUser() u: SessionUser) { return this.svc.draft(u, code, id, b.approverId); }
 
   @Post(":code/approve-ready")
   @Route({ auth: "user", permission: "leases.prepare", out: BatchOut })
@@ -74,7 +74,7 @@ export class LeasesIntakeController {
 
   @Post(":code/commit")
   @Route({ auth: "user", permission: "leases.prepare", out: BatchOut })
-  commit(@Param("code") code: string, @CurrentUser() u: SessionUser) { return this.svc.commit(u, code); }
+  commit(@Param("code") code: string, @Body() b: ConfirmDto, @CurrentUser() u: SessionUser) { return this.svc.commit(u, code, b.approverId); }
 
   @Post(":code/cancel")
   @Route({ auth: "user", permission: "leases.prepare", out: BatchOut })

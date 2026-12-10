@@ -7,7 +7,8 @@ const FieldValue = z.object({ value: z.string().nullable(), source: z.enum(["she
 const Row = z.record(z.string(), FieldValue);
 const Issue = z.object({ field: z.string(), level: z.enum(["error", "warning"]), message: z.string() });
 export const ItemOut = z.object({
-  id: z.string(), ref: z.string(), name: z.string(), status: z.string(), documentId: z.string().nullable(), fileName: z.string().nullable(),
+  id: z.string(), ref: z.string(), name: z.string(), status: z.string(), action: z.enum(["create", "amend"]),
+  target: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable().optional(), documentId: z.string().nullable(), fileName: z.string().nullable(),
   fields: Row, arrays: z.object({ payments: z.array(Row), options: z.array(Row), components: z.array(Row) }), issues: z.array(Issue), leaseId: z.string().nullable(), message: z.string().optional(),
   model: z.string().optional(), tokens: z.number().optional(), cost: z.number().optional(),
 });
@@ -37,9 +38,12 @@ export const CompleteAllIn = z.object({ files: z.array(CompleteIn.extend({ uploa
 export const MappingIn = z.object({ mapping: z.array(Sheet.omit({ samples: true })).min(1).max(50), preset: z.string().max(80).nullish(), saveAs: z.string().min(1).max(80).optional() });
 const Cell = z.string().max(2000).nullable();
 const Cells = z.array(z.record(z.string().max(40), Cell)).max(500);
-export const PatchItemIn = z.object({ fields: z.record(z.string().max(40), Cell).optional(), arrays: z.object({ payments: Cells.optional(), options: Cells.optional(), components: Cells.optional() }).optional() });
+export const PatchItemIn = z.object({ leaseId: z.string().max(26).optional(), fields: z.record(z.string().max(40), Cell).optional(), arrays: z.object({ payments: Cells.optional(), options: Cells.optional(), components: Cells.optional() }).optional() });
 
 export class CreateDto extends dto(CreateIn) {}
 export class CompleteAllDto extends dto(CompleteAllIn) {}
 export class MappingDto extends dto(MappingIn) {}
 export class PatchItemDto extends dto(PatchItemIn) {}
+/** Changes to existing leases go straight to a reviewer, like a change made on the lease page. */
+export const ConfirmIn = z.object({ approverId: z.string().max(26).optional() });
+export class ConfirmDto extends dto(ConfirmIn) {}

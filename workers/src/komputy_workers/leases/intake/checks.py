@@ -6,10 +6,22 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from komputy_workers.leases.intake import ARRAYS, FIELDS, KIND, LABEL, OPTIONS, val
+from komputy_workers.leases.intake import (
+    AMEND_KIND,
+    AMEND_OPTIONS,
+    ARRAYS,
+    FIELDS,
+    KIND,
+    LABEL,
+    OPTIONS,
+    is_amendment,
+    val,
+)
 
 _DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d-%m-%Y", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y", "%Y/%m/%d")
 _REQUIRED = {f[0] for f in FIELDS if f[3]}
+_AMEND_REQUIRED = {"effective_date", "change_kind"}
+_KIND, _OPTIONS = {**KIND, **AMEND_KIND}, {**OPTIONS, **AMEND_OPTIONS}
 # dates as written in a quote: 1 January 2026, January 1, 2026, 01/01/2026, 2026-01-01
 _DATE_IN_TEXT = re.compile(r"\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+,?\s+\d{4}|[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[-/]\d{2}[-/]\d{2}")
 _SYN = {
@@ -97,8 +109,8 @@ def check(
     """Normalizes fields/arrays in place. Returns (issues, status). scan: AI read page images, so quotes can't be checked."""
     issues: list[dict[str, Any]] = []
     for k, f in fields.items():
-        if k in KIND:
-            _fix(f, KIND[k], OPTIONS.get(k), k, issues)
+        if k in _KIND:
+            _fix(f, _KIND[k], _OPTIONS.get(k), k, issues)
     for name, rows in arrays.items():
         for i, row in enumerate(rows):
             for k, f in row.items():
@@ -106,7 +118,7 @@ def check(
                     kind, opts = ARRAYS[name][k]
                     _fix(f, kind, opts, f"{name}[{i}].{k}", issues)
 
-    every = [(k, KIND.get(k), f) for k, f in fields.items()] + [
+    every = [(k, _KIND.get(k), f) for k, f in fields.items()] + [
         (f"{n}[{i}].{k}", ARRAYS.get(n, {}).get(k, (None,))[0], f) for n, rows in arrays.items() for i, r in enumerate(rows) for k, f in r.items()
     ]
     for path, _kind, f in every:
@@ -130,6 +142,10 @@ def check(
             if f.get("source") == "ai" and f.get("confidence") == "high":
                 f["confidence"] = "medium"
         issues.append({"field": "document", "level": "warning", "message": "Read from a scan: the quotes can't be checked automatically."})
+
+    if is_amendment(fields):
+        issues += amend_checks(fields)
+        return issues, _status(fields, arrays, issues, _AMEND_REQUIRED)
 
     for k, label, _g, req, _kind, _o in FIELDS:
         if req and not val(fields, k):
@@ -180,7 +196,10 @@ def check(
         if not val(p, "from"):
             issues.append({"field": f"payments[{i}].from", "level": "error", "message": "Payment start date is required."})
     issues += coverage(pays, cd, ed)
+    return issues, _status(fields, arrays, issues, _REQUIRED)
 
+
+def _status(fields: dict, arrays: dict, issues: list[dict], required: set[str]) -> str:
     errors = any(i["level"] == "error" for i in issues)
     low = any(
         f.get("confidence") == "low" and f.get("source") != "user"
@@ -188,8 +207,36 @@ def check(
     )
     warn = any(i["level"] == "warning" for i in issues)
     # ready only when every required field is exact: high confidence, or a sheet/user value (no confidence)
-    unsure = any(fields[k].get("confidence") not in (None, "high") and fields[k].get("source") != "user" for k in _REQUIRED if k in fields)
-    return issues, "error" if errors else "needs_review" if (low or warn or unsure) else "ready"
+    unsure = any(fields[k].get("confidence") not in (None, "high") and fields[k].get("source") != "user" for k in required if k in fields)
+    return "error" if errors else "needs_review" if (low or warn or unsure) else "ready"
+
+
+def amend_checks(fields: dict) -> list[dict]:
+    """A change to an existing lease: when, what kind, and the values that kind needs (the engine's event inputs)."""
+    out: list[dict[str, Any]] = []
+    err = lambda k, m: out.append({"field": k, "level": "error", "message": m})  # noqa: E731
+    eff, kind = val(fields, "effective_date"), val(fields, "change_kind")
+    rent, end, cut = val(fields, "new_rent"), val(fields, "new_end_date"), val(fields, "space_reduction_pct")
+    if not eff:
+        err("effective_date", "When does the change take effect?")
+    if not kind:
+        err("change_kind", "Choose the type of change.")
+    elif kind == "index" and not rent:
+        err("new_rent", "Enter the new rent after the inflation (CPI) update.")
+    elif kind == "term" and not end:
+        err("new_end_date", "Enter the new end date.")
+    elif kind == "modification" and not (rent or end or cut):
+        err("change_kind", "Enter what changes: the new rent, the new end date or the space given up.")
+    if rent and ((m := to_money(rent)) is None or m <= 0):
+        err("new_rent", "The new rent must be more than zero.")
+    if end and eff and to_date(end) and to_date(eff) and end <= eff:
+        err("new_end_date", "The new end date must be after the change takes effect.")
+    if cut and ((c := to_money(cut)) is None or not 0 < c < 100):
+        err("space_reduction_pct", "Space given up must be between 0% and 100%.")
+    pen = val(fields, "termination_penalty")
+    if pen and ((p := to_money(pen)) is None or p < 0):
+        err("termination_penalty", "The exit payment can't be negative.")
+    return out
 
 
 
@@ -218,4 +265,4 @@ def coverage(pays: list[dict], cd: str, ed: str) -> list[dict]:
     return out
 
 
-__all__ = ["LABEL", "check", "coverage", "norm_text", "to_date", "to_money"]
+__all__ = ["LABEL", "amend_checks", "check", "coverage", "norm_text", "to_date", "to_money"]

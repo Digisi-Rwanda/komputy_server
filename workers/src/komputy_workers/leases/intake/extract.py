@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from komputy_workers.leases.intake import ARRAYS, FIELDS, empty_arrays, fv
+from komputy_workers.leases.intake import AMEND_FIELDS, ARRAYS, FIELDS, empty_arrays, fv
 from komputy_workers.leases.intake.documents import CONVERT, DOCX, IMAGES, PDF, media_type
 
 MODELS = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}
@@ -29,6 +29,7 @@ PRICES = {
     CF_MODELS["qwen"]: (0.45, 3.20), CF_MODELS["llama"]: (0.27, 0.85),
 }
 REQUIRED = [k for k, _l, _g, req, *_ in FIELDS if req]
+AMEND_REQUIRED = ["effective_date", "change_kind"]
 
 
 UPLOAD = "Upload a PDF, Word (.docx, .doc), OpenDocument (.odt), RTF, Excel (.xls) or image file."
@@ -59,12 +60,12 @@ def _obj(props: dict) -> dict:
 
 def tool_schema() -> dict:
     lease = _obj({
-        **{k: _ev() for k, *_ in FIELDS},
+        **{k: _ev() for k, *_ in (*FIELDS, *AMEND_FIELDS)},
         **{name: {"type": "array", "items": _obj({c: _ev() for c in cols})} for name, cols in ARRAYS.items()},
     })
     return {
         "name": TOOL,
-        "description": "Record every lease found in the document. Call it exactly once with all leases.",
+        "description": "Record every lease, or every change to an existing lease, found in the document. Call it exactly once with all of them.",
         "strict": True,
         "input_schema": _obj({"leases": {"type": "array", "items": lease}}),
     }
@@ -94,7 +95,22 @@ Only list several payment lines when the contract itself states each amount (a r
 options: extension, termination and purchase options (IFRS 16 B34-B41); reasonably_certain only "true" when the contract makes exercise
 economically compelling, otherwise "false" with low confidence. components: separately priced charges, kind lease or non_lease only (service charge, maintenance are non_lease);
 usage-based or variable charges are not components: put them in payments with kind variable.
-lease_ref is the contract or schedule number. discount_rate_pct only when the contract states an implicit or interest rate."""
+lease_ref is the contract or schedule number. discount_rate_pct only when the contract states an implicit or interest rate.
+
+New lease or a change (document_kind): "amendment" when the document changes a lease that already exists (an addendum, amendment,
+variation, side letter, renewal or extension agreement, rent review or CPI/indexation notice, surrender or early termination
+agreement); otherwise "new_lease". For an amendment fill:
+- amends_ref: the number or reference of the original contract it changes, as written; lessor, location and name as written,
+  to find that lease. Leave the other new-lease fields null unless the document restates them.
+- change_kind: termination when the whole lease ends early; index when only the rent changes under an index or CPI clause;
+  term when only the end date changes (extension, shortening, an option exercised); modification for anything else (new rent,
+  space added or given up, or several changes together).
+- effective_date: the date the change takes effect (for a termination, the date the lease ends).
+- new_rent: the rent per payment from effective_date, at the lease's payment frequency, as written.
+- new_end_date: the new end date, when the term changes.
+- space_reduction_pct: the share of the space given up, in percent, only when the document states it or the areas before and after.
+- termination_penalty: a payment for ending early. change_summary: one plain sentence saying what changes.
+Leave the amendment fields null for a new lease."""
 
 
 def content_block(name: str, raw: bytes, text_pages: list[str]) -> dict:
@@ -119,7 +135,7 @@ def to_item(lease: dict) -> tuple[dict, dict]:
             out["note"] = DERIVED  # checks.check turns a note into a warning, also after a re-check
         return out
 
-    fields = {k: conv(lease.get(k)) for k, *_ in FIELDS}
+    fields = {k: conv(lease.get(k)) for k, *_ in (*FIELDS, *AMEND_FIELDS)}
     arrays = empty_arrays()
     for name, cols in ARRAYS.items():
         for row in lease.get(name) or []:
@@ -155,8 +171,12 @@ async def extract(
 
 
 def _missing(res: dict) -> int:
-    """Most required fields left empty by any lease (all of them when no lease was found)."""
-    return max((sum(not (f.get(k) or {}).get("value") for k in REQUIRED) for f, _a in res["leases"]), default=len(REQUIRED))
+    """Most required fields left empty by any lease or change (all of them when nothing was found)."""
+
+    def need(f: dict) -> list[str]:
+        return AMEND_REQUIRED if (f.get("document_kind") or {}).get("value") == "amendment" else REQUIRED
+
+    return max((sum(not (f.get(k) or {}).get("value") for k in need(f)) for f, _a in res["leases"]), default=len(REQUIRED))
 
 
 def _same(a: str, b: str) -> bool:

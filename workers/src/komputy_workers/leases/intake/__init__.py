@@ -40,6 +40,29 @@ KIND = {f[0]: f[4] for f in FIELDS}
 OPTIONS = {f[0]: f[5] for f in FIELDS if f[5]}
 LABEL = {f[0]: f[1] for f in FIELDS}
 
+# The engine's lease events, as an amendment, renewal letter, rent review or exit agreement describes them.
+CHANGES = ["modification", "term", "termination", "index"]
+# A document that changes a lease already in Komputy: which contract, what changes and from when. Not in FIELDS: no sheet
+# column or template entry, and never part of a new draft. The API keeps the same list in fields.ts (AMEND_FIELDS).
+AMEND_FIELDS: list[tuple[str, str, str, bool, str, list[str] | None]] = [
+    ("document_kind", "New lease or a change", "amendment", False, "enum", ["new_lease", "amendment"]),
+    ("amends_ref", "Contract it changes", "amendment", False, "text", None),
+    ("change_kind", "Type of change", "amendment", False, "enum", CHANGES),
+    ("effective_date", "Change takes effect", "amendment", False, "date", None),
+    ("new_rent", "New rent per payment", "amendment", False, "money", None),
+    ("new_end_date", "New end date", "amendment", False, "date", None),
+    ("space_reduction_pct", "Space given up %", "amendment", False, "pct", None),
+    ("termination_penalty", "Early exit payment", "amendment", False, "money", None),
+    ("change_summary", "What changed", "amendment", False, "text", None),
+]
+AMEND_KIND = {f[0]: f[4] for f in AMEND_FIELDS}
+AMEND_OPTIONS = {f[0]: f[5] for f in AMEND_FIELDS if f[5]}
+AMEND_LABEL = {f[0]: f[1] for f in AMEND_FIELDS}
+
+
+def is_amendment(fields: dict) -> bool:
+    return val(fields, "document_kind") == "amendment"
+
 ARRAYS: dict[str, dict[str, tuple[str, list[str] | None]]] = {
     "payments": {
         "from": ("date", None),

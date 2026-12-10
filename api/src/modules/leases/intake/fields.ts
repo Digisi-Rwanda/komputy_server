@@ -30,6 +30,19 @@ export const FIELDS: FieldDef[] = [
   f("purchase_option_certain", "Purchase option reasonably certain", "judgements", false, "bool", ["true", "false"]),
   f("notes", "Notes", "contract", false, "text"),
 ];
+/** A document that changes a lease already in Komputy (worker AMEND_FIELDS): recorded as a lease event, never a new draft. */
+export const CHANGES = ["modification", "term", "termination", "index"] as const;
+export const AMEND_FIELDS: FieldDef[] = [
+  f("document_kind", "New lease or a change", "amendment", false, "enum", ["new_lease", "amendment"]),
+  f("amends_ref", "Contract it changes", "amendment", false, "text"),
+  f("change_kind", "Type of change", "amendment", false, "enum", [...CHANGES]),
+  f("effective_date", "Change takes effect", "amendment", false, "date"),
+  f("new_rent", "New rent per payment", "amendment", false, "money"),
+  f("new_end_date", "New end date", "amendment", false, "date"),
+  f("space_reduction_pct", "Space given up %", "amendment", false, "pct"),
+  f("termination_penalty", "Early exit payment", "amendment", false, "money"),
+  f("change_summary", "What changed", "amendment", false, "text"),
+];
 export const ARRAY_KEYS = {
   payments: ["from", "to", "amount", "frequency", "kind", "index_name", "index_base"],
   options: ["kind", "exercise_from", "exercise_to", "new_end_date", "price", "reasonably_certain"],

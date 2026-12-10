@@ -211,3 +211,48 @@ def test_escalation_checks() -> None:
     assert any(i["field"] == "escalation_every_months" for i in issues)
     issues, status = check({**base, "escalation_pct": fv("3", "user")}, {"payments": [pay]}, None, "USD")
     assert status == "ready", issues
+
+
+# ─── Amendments: a document that changes a lease already in Komputy ─────────────────────────────────
+
+
+def test_amendment_checks_skip_new_lease_rules() -> None:
+    from komputy_workers.leases.intake.checks import amend_checks
+
+    amend = {"document_kind": fv("amendment", "user"), "change_kind": fv("index", "user"), "effective_date": fv("2027-01-01", "user"),
+             "new_rent": fv("1050", "user")}
+    issues, status = check(amend, {"payments": [], "options": [], "components": []}, None, "USD")
+    assert status == "ready", issues  # no commencement date, lessor or payment lines needed for a change
+    assert {i["field"] for i in amend_checks({**amend, "new_rent": fv("", "user")})} == {"new_rent"}
+    assert {i["field"] for i in amend_checks({"document_kind": fv("amendment", "user")})} == {"effective_date", "change_kind"}
+    term = {**amend, "change_kind": fv("term", "user"), "new_rent": fv("", "user"), "new_end_date": fv("2026-06-30", "user")}
+    assert [i["message"] for i in amend_checks(term)] == ["The new end date must be after the change takes effect."]
+    mod = {**amend, "change_kind": fv("modification", "user"), "new_rent": fv("", "user")}
+    assert [i["field"] for i in amend_checks(mod)] == ["change_kind"]
+    assert [i["field"] for i in amend_checks({**mod, "space_reduction_pct": fv("150", "user")})] == ["space_reduction_pct"]
+    assert amend_checks({**mod, "space_reduction_pct": fv("40", "user")}) == []
+    _, status = check({**amend, "change_kind": fv("Index", "ai", confidence="high")}, {"payments": []}, None, "USD")
+    assert status == "ready"
+
+
+def test_amendment_finds_its_lease() -> None:
+    from komputy_workers.leases.intake.amend import DETAILS, REF, best_match
+
+    leases = [
+        {"id": "a", "refs": {"l0001", "hq01"}, "lessor": "kivuproperties", "words": {"kigali", "heights", "office"}},
+        {"id": "b", "refs": {"l0002"}, "lessor": "kivuproperties", "words": {"musanze", "depot"}},
+        {"id": "c", "refs": {"l0003"}, "lessor": "rwandarealestate", "words": {"kigali", "warehouse"}},
+    ]
+    assert best_match({"amends_ref": fv("HQ-01", "ai")}, leases) == ("a", REF)
+    assert best_match({"amends_ref": fv("L-0002", "ai")}, leases) == ("b", REF)
+    by_details = {"lessor": fv("Kivu Properties Ltd", "ai"), "location": fv("Kigali Heights, 4th floor", "ai")}
+    assert best_match(by_details, leases) == ("a", DETAILS)
+    assert best_match({"lessor": fv("Kivu Properties", "ai")}, leases) == (None, None)  # landlord alone isn't enough
+    assert best_match({"lessor": fv("Other Ltd", "ai"), "location": fv("Kigali", "ai")}, leases) == (None, None)
+    tie = [*leases, {"id": "d", "refs": set(), "lessor": "kivuproperties", "words": {"kigali", "annex"}}]
+    assert best_match({"lessor": fv("Kivu Properties", "ai"), "location": fv("Kigali", "ai")}, tie) == (None, None)
+
+
+def test_tool_schema_carries_amendment_fields() -> None:
+    props = tool_schema()["input_schema"]["properties"]["leases"]["items"]["properties"]
+    assert {"document_kind", "amends_ref", "change_kind", "effective_date", "new_rent", "new_end_date"} <= set(props)
