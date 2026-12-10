@@ -23,6 +23,8 @@ FIELDS: list[tuple[str, str, str, bool, str, list[str] | None]] = [
     ("frequency", "Payment frequency", "payments", True, "enum", FREQUENCIES),
     ("timing", "Payment timing", "payments", True, "enum", ["advance", "arrears"]),
     ("rent_free_months", "Rent free months", "payments", False, "text", None),
+    ("escalation_pct", "Rent increase %", "payments", False, "pct", None),
+    ("escalation_every_months", "Rent increase every (months)", "payments", False, "text", None),
     ("discount_rate_pct", "Discount rate %", "rate", False, "pct", None),
     ("initial_direct_costs", "Initial direct costs", "terms", False, "money", None),
     ("incentives", "Incentives received", "terms", False, "money", None),

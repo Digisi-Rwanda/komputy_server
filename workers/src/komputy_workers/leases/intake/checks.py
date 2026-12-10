@@ -159,6 +159,16 @@ def check(
     rf = val(fields, "rent_free_months")
     if rf and not rf.isdigit():
         issues.append({"field": "rent_free_months", "level": "error", "message": "Use a whole number of months."})
+    esc = val(fields, "escalation_pct")
+    if esc and ((e := to_money(esc)) is None or e <= 0 or e > 50):
+        issues.append({"field": "escalation_pct", "level": "error", "message": "Rent increase must be between 0% and 50%."})
+    every = val(fields, "escalation_every_months")
+    if every and (not every.isdigit() or int(every) == 0):
+        issues.append({"field": "escalation_every_months", "level": "error", "message": "Use a whole number of months, like 12."})
+    fixed_lines = [p for p in arrays.get("payments") or [] if val(p, "kind") in ("", "fixed", "in_substance_fixed")]
+    if esc and len(fixed_lines) > 1:
+        issues.append({"field": "escalation_pct", "level": "warning",
+                       "message": "There is a yearly increase and several rent steps. Check the increase isn't counted twice."})
 
     pays = arrays.get("payments") or []
     if not pays:

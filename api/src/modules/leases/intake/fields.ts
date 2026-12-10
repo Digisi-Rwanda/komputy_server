@@ -18,6 +18,8 @@ export const FIELDS: FieldDef[] = [
   f("frequency", "Payment frequency", "payments", true, "enum", FREQ),
   f("timing", "Payment timing", "payments", true, "enum", ["advance", "arrears"]),
   f("rent_free_months", "Rent free months", "payments", false, "text"),
+  f("escalation_pct", "Rent increase %", "payments", false, "pct"),
+  f("escalation_every_months", "Rent increase every (months)", "payments", false, "text"),
   f("discount_rate_pct", "Discount rate %", "rate", false, "pct"),
   f("initial_direct_costs", "Initial direct costs", "terms", false, "money"),
   f("incentives", "Incentives received", "terms", false, "money"),

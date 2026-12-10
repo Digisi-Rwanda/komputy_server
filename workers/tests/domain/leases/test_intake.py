@@ -180,3 +180,34 @@ async def test_extract_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     refused = SimpleNamespace(stop_reason="refusal", content=[], usage=None, model="m")
     with pytest.raises(ExtractError, match="declined"):
         await extract("c.pdf", b"x", [], client=fake_client(refused, {}))
+
+
+def test_fixed_escalation_reaches_the_engine() -> None:
+    """A '5% every year' clause must become a fixed_pct rule, not a flat rent (it used to be dropped as 'none')."""
+    from komputy_workers.leases.domain.engine import build_cash_flows, compute
+
+    fields = {"commencement_date": fv("2026-01-01", "ai"), "end_date": fv("2028-12-31", "ai"), "timing": fv("advance", "ai"),
+              "escalation_pct": fv("5", "ai"), "escalation_every_months": fv("", "ai")}
+    pays = [{"from": fv("2026-01-01", "ai"), "to": fv("", "ai"), "amount": fv("1000", "ai"), "frequency": fv("monthly", "ai"), "kind": fv("fixed", "ai")}]
+    rule, _ = payment_rule(fields, pays)
+    assert rule["escalation"] == {"type": "fixed_pct", "pct": "0.05", "everyMonths": 12}
+    terms = {"commencementDate": "2026-01-01", "endDate": "2028-12-31", "paymentRule": rule}
+    amounts = [f.amount for f in build_cash_flows(terms)]
+    assert str(amounts[0]) == "1000.00" and str(amounts[12]) == "1050.00" and str(amounts[24]) == "1102.50"
+    flat = {**terms, "paymentRule": {**rule, "escalation": {"type": "none"}}}
+    run = lambda t: compute([{"start": "2026-01-01", "terms": t, "rate": "0.1", "event": "initial"}])  # noqa: E731
+    esc, base = run(terms), run(flat)
+    assert esc.ok and esc.segments[0].L0 > base.segments[0].L0
+
+
+def test_escalation_checks() -> None:
+    base = {"name": fv("A", "user"), "asset_class": fv("property", "user"), "lessor": fv("L", "user"), "currency": fv("USD", "user"),
+            "commencement_date": fv("2026-01-01", "user"), "end_date": fv("2027-12-31", "user"), "frequency": fv("monthly", "user"),
+            "timing": fv("advance", "user")}
+    pay = {"from": fv("2026-01-01", "user"), "to": fv("", "user"), "amount": fv("100", "user"), "frequency": fv("monthly", "user"), "kind": fv("fixed", "user")}
+    issues, _ = check({**base, "escalation_pct": fv("75", "user")}, {"payments": [pay]}, None, "USD")
+    assert any(i["field"] == "escalation_pct" and i["level"] == "error" for i in issues)
+    issues, _ = check({**base, "escalation_pct": fv("3", "user"), "escalation_every_months": fv("x", "user")}, {"payments": [pay]}, None, "USD")
+    assert any(i["field"] == "escalation_every_months" for i in issues)
+    issues, status = check({**base, "escalation_pct": fv("3", "user")}, {"payments": [pay]}, None, "USD")
+    assert status == "ready", issues

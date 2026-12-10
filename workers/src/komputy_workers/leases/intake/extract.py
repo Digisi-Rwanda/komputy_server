@@ -88,6 +88,9 @@ currency as an ISO 4217 code; frequency one of monthly, quarterly, semiannual, a
 asset_class one of property, vehicles, equipment, it, land; exemption none, short_term or low_value; booleans "true" or "false".
 payments: one line per rent step (from, to, amount per payment, frequency, kind fixed, in_substance_fixed, variable or index_linked,
 index_name and index_base for CPI). Rent free periods are gaps between lines, plus rent_free_months.
+A fixed percentage rent increase ("rent increases by 5% every year", "3% annual escalation") goes in escalation_pct (5) and
+escalation_every_months (12), with ONE payment line at the starting rent for the whole term: never work out the increased amounts.
+Only list several payment lines when the contract itself states each amount (a rent table or schedule of stepped rents).
 options: extension, termination and purchase options (IFRS 16 B34-B41); reasonably_certain only "true" when the contract makes exercise
 economically compelling, otherwise "false" with low confidence. components: separately priced charges, kind lease or non_lease only (service charge, maintenance are non_lease);
 usage-based or variable charges are not components: put them in payments with kind variable.

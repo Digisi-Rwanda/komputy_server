@@ -27,6 +27,8 @@ SYNONYMS: dict[str, list[str]] = {
     "frequency": ["payment frequency", "frequency", "billing frequency", "interval", "periodicity"],
     "timing": ["payment timing", "in advance or arrears", "advance arrears", "timing"],
     "rent_free_months": ["rent free", "free months", "rent holiday"],
+    "escalation_pct": ["escalation", "escalation %", "rent increase", "annual increase", "uplift", "increase %"],
+    "escalation_every_months": ["escalation every", "increase every", "escalation frequency", "uplift every"],
     "discount_rate_pct": ["discount rate", "ibr", "incremental borrowing rate", "interest rate", "rate"],
     "initial_direct_costs": ["idc", "direct costs"],
     "incentives": ["incentives received", "lease incentives", "incentive"],
@@ -325,7 +327,7 @@ async def ai_mapping(sheets: list[tuple[str, list[list[str]]]], mapping: list[di
 
 _EXAMPLES = {
     "Leases": [
-        ["HQ-01", "Head office Kigali", "", "FIN", "property", "Vision City Estates", "Kigali", "RWF", "2027-01-01", "2031-12-31", "monthly", "advance", "2", "", "1200000", "0", "8000000", "9000000", "none", "", "false", ""],
+        ["HQ-01", "Head office Kigali", "", "FIN", "property", "Vision City Estates", "Kigali", "RWF", "2027-01-01", "2031-12-31", "monthly", "advance", "2", "", "", "", "1200000", "0", "8000000", "9000000", "none", "", "false", ""],
         ["FLEET-07", "Toyota Hilux x4", "", "OPS", "vehicles", "Rwanda Motor Leasing", "Kigali", "RWF", "2027-02-01", "2030-01-31", "monthly", "arrears", "0", "14.5", "0", "0", "0", "0", "none", "5000000", "true", ""],
     ],
     "Payments": [

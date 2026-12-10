@@ -49,10 +49,19 @@ def payment_rule(fields: dict, pays: list[dict]) -> tuple[dict | None, list[dict
         "frequency": freq,
         "timing": val(fields, "timing") or "advance",
         "rentFreeMonths": int(val(fields, "rent_free_months") or 0),
-        "escalation": {"type": "none"},
+        "escalation": escalation(fields),
         **({"amountSteps": steps} if steps else {}),
     }
     return rule, manual
+
+
+def escalation(fields: dict) -> dict:
+    """terms.paymentRule.escalation: a fixed % increase every N months (default yearly), else none. pct is a ratio."""
+    pct = to_money(val(fields, "escalation_pct"))
+    if not pct or pct <= 0:
+        return {"type": "none"}
+    every = val(fields, "escalation_every_months")
+    return {"type": "fixed_pct", "pct": str(pct / 100), "everyMonths": int(every) if every.isdigit() and int(every) > 0 else 12}
 
 
 def shaper(fields: dict, arrays: dict):
