@@ -18,6 +18,8 @@ import {
   leaseCounterparties,
   leaseDocuments,
   leaseEntities,
+  leaseImportBatches,
+  leaseImportRows,
   leases,
   leaseSavedViews,
   leasePaymentLines,
@@ -999,6 +1001,15 @@ export class LeasesRegisterService {
       // active_leases quota: a lease goes on the books with its initial version and comes off with an approved termination
       if (approve && (v.event === "initial" || v.event === "termination"))
         await bumpUsage(tx, t, "leases", v.event === "initial" ? 1 : -1);
+      // An uploaded change that waited for this lease can now be sent for approval: tell whoever uploaded it.
+      if (approve && v.event === "initial") {
+        const freed = await tenantScoped(tx, leaseImportRows, t).update({ status: "ready", message: null },
+          and(eq(leaseImportRows.leaseId, lease.id), eq(leaseImportRows.action, "amend"), eq(leaseImportRows.status, "waiting"))).returning();
+        const batchIds = [...new Set(freed.map((r) => r.batchId))];
+        for (const bt of batchIds.length ? await tenantScoped(tx, leaseImportBatches, t).select(inArray(leaseImportBatches.id, batchIds)) : [])
+          await notify(tx, this.outbox, t, bt.createdBy, `${lease.code} approved: a change is ready`,
+            `The change uploaded with it in ${bt.code} can be sent for approval now.`, `/leases/add?batch=${bt.code}`);
+      }
       // books are recomputed server-side from the stored chain (never the stored calc): Python leases.calculate on an approved version
       if (approve)
         await this.outbox.add(tx, {

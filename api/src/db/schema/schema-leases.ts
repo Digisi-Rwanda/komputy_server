@@ -400,6 +400,8 @@ export const leaseImportRows = pgTable(
     issues: jsonb("issues").notNull(),
     action: varchar("action", { length: 16 }).default("create").notNull(),
     leaseId: varchar("lease_id", { length: 26 }),
+    /** An amendment that changes a new lease in the same upload: that lease's item (row id). */
+    waitsFor: integer("waits_for"),
     outcome: varchar("outcome", { length: 16 }),
     outcomeMessage: text("outcome_message"),
     status: varchar("status", { length: 16 }),

@@ -120,6 +120,13 @@
       "when": 1797105285953,
       "tag": "0016_foreign_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797107248554,
+      "tag": "0017_waiting_changes",
+      "breakpoints": true
     }
   ]
 }

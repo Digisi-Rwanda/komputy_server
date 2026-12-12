@@ -1,0 +1,1 @@
+ALTER TABLE "lease_import_rows" ADD COLUMN "waits_for" integer;

@@ -5,17 +5,17 @@ import { CompleteIn, UploadIn } from "../common";
 
 const FieldValue = z.object({ value: z.string().nullable(), source: z.enum(["sheet", "ai", "form", "user"]), page: z.number().optional(), quote: z.string().optional(), confidence: z.enum(["high", "medium", "low"]).optional(), note: z.string().optional() });
 const Row = z.record(z.string(), FieldValue);
-const Issue = z.object({ field: z.string(), level: z.enum(["error", "warning"]), message: z.string() });
+const Issue = z.object({ field: z.string(), level: z.enum(["error", "warning"]), message: z.string(), code: z.string().optional() });
 export const ItemOut = z.object({
   id: z.string(), ref: z.string(), name: z.string(), status: z.string(), action: z.enum(["create", "amend"]),
   target: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable().optional(), documentId: z.string().nullable(), fileName: z.string().nullable(),
-  fields: Row, arrays: z.object({ payments: z.array(Row), options: z.array(Row), components: z.array(Row) }), issues: z.array(Issue), leaseId: z.string().nullable(), message: z.string().optional(),
+  fields: Row, arrays: z.object({ payments: z.array(Row), options: z.array(Row), components: z.array(Row) }), issues: z.array(Issue), leaseId: z.string().nullable(), waitsFor: z.string().nullable().default(null), message: z.string().optional(),
   model: z.string().optional(), tokens: z.number().optional(), cost: z.number().optional(),
 });
 const Sheet = z.object({ sheet: z.string(), role: z.enum(["leases", "payments", "options", "components", "documents", "ignore"]), columns: z.record(z.string(), z.string().nullable()), samples: z.record(z.string(), z.array(z.string())).optional() });
 export const BatchOut = z.object({
   code: z.string(), kind: z.enum(["sheet", "documents"]), status: z.string(), progress: z.number(), total: z.number(), createdAt: z.string(), createdBy: z.string(), fileNames: z.array(z.string()),
-  counts: z.object({ ready: z.number(), needs_review: z.number(), error: z.number(), approved: z.number(), created: z.number() }),
+  counts: z.object({ ready: z.number(), needs_review: z.number(), error: z.number(), approved: z.number(), created: z.number(), waiting: z.number().default(0) }),
   mapping: z.array(Sheet).optional(), preset: z.string().nullable().optional(), items: z.array(ItemOut).optional(),
 });
 export const BatchesOut = z.array(BatchOut);
@@ -30,7 +30,7 @@ export const PresetsOut = z.array(z.object({ id: z.string(), label: z.string(), 
 export const DownloadOut = z.object({ url: z.string(), fileName: z.string() });
 export const FileOut = z.object({ url: z.string(), contentType: z.string().optional(), fileName: z.string() });
 export const CreatedOut = z.object({ code: z.string(), uploads: z.array(z.object({ name: z.string(), fileId: z.string(), url: z.string().optional(), uploadId: z.string().optional(), partSize: z.number().optional(), urls: z.array(z.string()).optional() })) });
-export const DraftOut = z.object({ leaseId: z.string() });
+export const DraftOut = z.object({ leaseId: z.string(), waiting: z.boolean().optional() });
 
 export const MAX_FILES = 200;
 export const CreateIn = z.object({ kind: z.enum(["sheet", "documents"]), files: z.array(UploadIn).min(1).max(MAX_FILES) });

@@ -39,6 +39,9 @@ const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
  * An item with action "amend" changes the lease in lease_id: confirming it records that change through the register's
  * event flow (preview, new version, calculate, submit to a reviewer), the same as a change made on the lease page.
  */
+/** A change that waited for its lease and was released when the lease was approved: it can be sent after the upload is done. */
+const released = (b: Batch, r: Row) => b.status === "done" && r.action === "amend" && ["ready", "needs_review"].includes(r.status ?? "");
+
 @Injectable()
 export class LeasesIntakeService {
   constructor(
@@ -245,8 +248,8 @@ export class LeasesIntakeService {
     const t = tid(u);
     const b = await this.tx.run(async (tx) => {
       const b = await this.batch(tx, t, code, true);
-      if (b.status !== "review") throw leaseInvalid("This intake can't be edited now.");
       const r = await this.item(tx, t, b, id, true);
+      if (b.status !== "review" && !released(b, r)) throw leaseInvalid("This intake can't be edited now.");
       const it = serItem(r);
       if (["created", "extracting"].includes(it.status)) throw leaseInvalid("This item can't be edited now.");
       const { fields, arrays } = applyPatch(it, body);
@@ -257,7 +260,7 @@ export class LeasesIntakeService {
         fields.document_kind = { value: "amendment", source: "user" };
         target = { action: "amend", leaseId: l.id };
       }
-      await tenantScoped(tx, leaseImportRows, t).update({ fields, arrays, status: "needs_review", ...target }, eq(leaseImportRows.id, r.id));
+      await tenantScoped(tx, leaseImportRows, t).update({ fields, arrays, status: "needs_review", ...target, ...(body.leaseId && { waitsFor: null }) }, eq(leaseImportRows.id, r.id));
       await audit(tx, this.audit, "intake.edit", "leases.intake", b.id, { code, item: id, fields: body.fields, arrays: body.arrays });
       return b;
     });
@@ -341,11 +344,20 @@ export class LeasesIntakeService {
       const open = await tenantScoped(tx, leaseImportRows, t).select(and(eq(leaseImportRows.batchId, b.id), inArray(leaseImportRows.status, ["ready", "needs_review", "approved"])));
       const ok = open.filter((r) => r.status === "approved" || !approveBlock(serItem(r)));
       if (!ok.length) throw leaseInvalid("Nothing can be confirmed yet: fix the errors first.");
-      const changes = ok.filter((r) => r.action === "amend"), creates = ok.filter((r) => r.action !== "amend");
+      const amends = ok.filter((r) => r.action === "amend"), creates = ok.filter((r) => r.action !== "amend");
+      // A change to a lease that isn't approved yet (new in this upload, or a draft) waits; approving the lease releases it.
+      const created = new Set(creates.map((r) => r.id));
+      const targets = [...new Set(amends.map((r) => r.leaseId).filter((x): x is string => !!x))];
+      const live = new Set(targets.length ? (await tenantScoped(tx, leaseVersions, t).select(and(inArray(leaseVersions.leaseId, targets), eq(leaseVersions.status, "approved")))).map((v) => v.leaseId) : []);
+      const orphan = amends.filter((r) => !r.leaseId && r.waitsFor != null && !created.has(r.waitsFor));
+      const waiting = amends.filter((r) => !orphan.includes(r) && (r.leaseId ? !live.has(r.leaseId) : r.waitsFor != null));
+      const changes = amends.filter((r) => !orphan.includes(r) && !waiting.includes(r));
       if (changes.length && !approverId) throw leaseInvalid("Choose who approves the changes to existing leases.", "approver");
-      await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, inArray(leaseImportRows.id, ok.map((r) => r.id)));
+      await tenantScoped(tx, leaseImportRows, t).update({ status: "approved" }, inArray(leaseImportRows.id, [...creates, ...changes].map((r) => r.id)));
+      if (waiting.length) await tenantScoped(tx, leaseImportRows, t).update({ status: "waiting", message: null }, inArray(leaseImportRows.id, waiting.map((r) => r.id)));
+      if (orphan.length) await tenantScoped(tx, leaseImportRows, t).update({ status: "error", message: "The lease it changes wasn't confirmed in this upload. Confirm that lease, then upload this change again." }, inArray(leaseImportRows.id, orphan.map((r) => r.id)));
       await tenantScoped(tx, leaseImportBatches, t).update({ status: "committing", progress: 0, committedBy: u.id }, eq(leaseImportBatches.id, b.id));
-      await audit(tx, this.audit, "intake.commit", "leases.intake", b.id, { code, leases: creates.length, changes: changes.length });
+      await audit(tx, this.audit, "intake.commit", "leases.intake", b.id, { code, leases: creates.length, changes: changes.length, waiting: waiting.length });
       return { b, creates, changes };
     });
     let failed = 0;
@@ -380,10 +392,23 @@ export class LeasesIntakeService {
     if (amend) {  // a change to an existing lease: straight to the reviewer, then the lease page shows it pending
       const it = serItem(amend.r);
       if (it.status === "created" && amend.r.leaseId) return { leaseId: amend.r.leaseId };
-      if (amend.b.status !== "review") throw leaseInvalid("This upload can't be confirmed now.");
+      if (amend.b.status !== "review" && !released(amend.b, amend.r)) throw leaseInvalid("This upload can't be confirmed now.");
       const why = approveBlock(it);
       if (why) throw leaseInvalid(why);
       await this.tx.run((tx) => requireSetup(tx, t));
+      // its lease isn't approved yet: the change waits, and approving the lease releases it
+      const waits = await this.tx.run(async (tx) => amend.r.leaseId
+        ? !(await tenantScoped(tx, leaseVersions, t).select(and(eq(leaseVersions.leaseId, amend.r.leaseId), eq(leaseVersions.status, "approved"))).limit(1)).length
+        : amend.r.waitsFor != null);
+      if (waits) {
+        if (!amend.r.leaseId) throw leaseInvalid("Confirm the new lease it changes first, or use Confirm all. This change then waits for that lease to be approved.", "lease");
+        await this.tx.run(async (tx) => {
+          await tenantScoped(tx, leaseImportRows, t).update({ status: "waiting", message: null }, eq(leaseImportRows.id, amend.r.id));
+          await audit(tx, this.audit, "intake.wait", "leases.intake", amend.b.id, { code, item: id, leaseId: amend.r.leaseId });
+        });
+        await this.changed(t, code);
+        return { leaseId: amend.r.leaseId, waiting: true };
+      }
       const lease = await this.recordChange(u, t, amend.b, amend.r, approverId);
       await this.changed(t, code);
       return { leaseId: lease.id };

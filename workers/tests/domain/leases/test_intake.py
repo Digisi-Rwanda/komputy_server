@@ -253,6 +253,39 @@ def test_amendment_finds_its_lease() -> None:
     assert best_match({"lessor": fv("Kivu Properties", "ai"), "location": fv("Kigali", "ai")}, tie) == (None, None)
 
 
+def test_amendment_finds_a_new_lease_in_the_same_upload() -> None:
+    import asyncio
+
+    from komputy_workers.leases.intake import amend
+
+    def row(i, action, fields, ref="", status="ready", lease_id=None):
+        return SimpleNamespace(id=i, action=action, fields=fields, ref=ref, name="", status=status, lease_id=lease_id)
+
+    hq = row(1, "create", {"lease_ref": fv("HQ-2027", "ai"), "lessor": fv("Kivu Properties", "ai"), "location": fv("Kigali Heights", "ai")}, ref="HQ-2027")
+    shop = row(2, "create", {"lease_ref": fv("SHOP-7", "ai"), "lessor": fv("Nyarutarama Ltd", "ai")}, ref="SHOP-7")
+    change = {"document_kind": fv("amendment", "ai"), "amends_ref": fv("HQ-2027", "ai")}
+    items = amend.item_candidates([hq, shop, row(3, "amend", change), row(4, "create", {}, ref="X", status="error")])
+    assert [c["id"] for c in items] == [1, 2]  # amendments and unreadable files are never targets
+    assert amend.best_match(change, items) == (1, amend.REF)
+
+    async def no_leases(conn, tenant_id):
+        return []
+
+    real = amend.candidates
+    amend.candidates = no_leases
+    try:
+        target, issues, waits = asyncio.run(amend.resolve(None, "t", change, None, [hq, shop]))
+        assert (target, waits) == (None, 1)
+        assert issues[0]["code"] == "waits" and issues[0]["level"] == "warning" and "HQ-2027" in issues[0]["message"]
+        target, issues, waits = asyncio.run(amend.resolve(None, "t", {"amends_ref": fv("NOPE", "ai")}, None, [hq, shop]))
+        assert (target, waits) == (None, None) and issues[0]["level"] == "error"
+        # a created item is a lease now: matching it again is the existing-lease path, not waiting
+        assert amend.item_candidates([row(1, "create", hq.fields, ref="HQ-2027", status="created", lease_id="L1")]) == []
+    finally:
+        amend.candidates = real
+    assert amend.with_issues("ready", [amend.waits_issue("HQ")]) == "needs_review"
+
+
 def test_tool_schema_carries_amendment_fields() -> None:
     props = tool_schema()["input_schema"]["properties"]["leases"]["items"]["properties"]
     assert {"document_kind", "amends_ref", "change_kind", "effective_date", "new_rent", "new_end_date"} <= set(props)

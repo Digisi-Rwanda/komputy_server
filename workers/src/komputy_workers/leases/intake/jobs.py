@@ -31,7 +31,7 @@ from komputy_workers.leases.intake.sheets import (
     needs_assist,
     read_sheets,
 )
-from komputy_workers.runtime.db import table, tenant_tx
+from komputy_workers.runtime.db import metadata, table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
 from komputy_workers.runtime.events import publish
 from komputy_workers.runtime.registry import JobContext, job
@@ -51,6 +51,8 @@ async def _batch(conn: Any, tenant_id: str, batch_id: str) -> Any:
 
 
 async def _items(conn: Any, batch_id: str, ids: list[int] | None = None) -> list[Any]:
+    if "waits_for" not in table(RT).c:  # column from migration 0017; a worker reflected before it re-reads the table
+        await conn.run_sync(lambda c: metadata.reflect(c, only=[RT], extend_existing=True))
     t = table(RT)
     q = select(t).where(t.c.batch_id == batch_id).order_by(t.c.row)
     if ids is not None:
@@ -82,7 +84,21 @@ async def _progress(conn: Any, b: Any) -> None:
     vals: dict[str, Any] = {"progress": round(done / len(rows) * 100) if rows else 100}
     if not left and b.status == "processing":
         vals["status"] = "review"
+        await _link_siblings(conn, b, rows)
     await _set(conn, BT, b.id, **vals)
+
+
+async def _link_siblings(conn: Any, b: Any, rows: list[Any]) -> None:
+    """Once every file is read: an amendment that matched no existing lease may change a new lease in this upload."""
+    for r in rows:
+        if r.action != "amend" or r.lease_id or r.waits_for:
+            continue
+        _, more, waits = await resolve(conn, b.tenant_id, r.fields or {}, None, rows)
+        if waits is None:
+            continue
+        kept = [i for i in (r.issues or []) if i.get("field") != "lease"]
+        status = with_issues("ready" if not any(i.get("level") == "error" for i in kept) else "error", kept + more)
+        await _set(conn, RT, r.id, waits_for=waits, issues=kept + more, status=status)
 
 
 def _currency(ent: Any) -> str | None:
@@ -213,7 +229,7 @@ async def intake_extract(p: LeasesIntakeExtractPayload, ctx: JobContext) -> dict
             action, target = "create", None
             if is_amendment(fields):
                 action = "amend"
-                target, more = await resolve(conn, p.tenantId, fields, None)
+                target, more, _ = await resolve(conn, p.tenantId, fields, None)
                 issues, status = issues + more, with_issues(status, more)
             ref = (fields.get("lease_ref") or {}).get("value") or (fields.get("amends_ref") or {}).get("value") or (r.file_name or "").rsplit(".", 1)[0]
             name = (fields.get("name") or {}).get("value") or (fields.get("change_summary") or {}).get("value") or ref
@@ -243,14 +259,16 @@ async def intake_check(p: LeasesIntakeCheckPayload, ctx: JobContext) -> dict:
         ent = await entity_of(conn, p.tenantId)
         fields, arrays = r.fields or {}, {**empty_arrays(), **(r.arrays or {})}
         issues, status = check(fields, arrays, None, _currency(ent))
-        action, target = "create", None
+        action, target, waits = "create", None, None
         if is_amendment(fields):  # the user can turn an item into a change (and pick the lease), or back
             action = "amend"
-            target, more = await resolve(conn, p.tenantId, fields, r.lease_id if r.action == "amend" else None)
+            chosen = r.lease_id if r.action == "amend" else None
+            siblings = None if chosen else [x for x in await _items(conn, b.id) if x.id != r.id]
+            target, more, waits = await resolve(conn, p.tenantId, fields, chosen, siblings)
             issues, status = issues + more, with_issues(status, more)
         ref = (fields.get("lease_ref") or {}).get("value") or r.ref
         await _set(conn, RT, r.id, fields=fields, arrays=arrays, issues=issues, status=status, ref=ref, name=(fields.get("name") or {}).get("value") or r.name,
-                   action=action, lease_id=target)
+                   action=action, lease_id=target, waits_for=waits)
     return {"status": status}
 
 
@@ -270,6 +288,8 @@ async def intake_commit(p: LeasesIntakeCommitPayload, ctx: JobContext) -> dict:
                 async with conn.begin_nested():  # one lease = one savepoint
                     lid, code = await commit_item(conn, b, r, f)
                 await _set(conn, RT, r.id, status="created", lease_id=lid, outcome="created", outcome_message=code, message=None)
+                rt = table(RT)  # an amendment in this upload that changes this lease now points at it
+                await conn.execute(rt.update().where(rt.c.batch_id == b.id, rt.c.waits_for == r.id, rt.c.action == "amend").values(lease_id=lid))
                 created += 1
                 ids.append(lid)
             except Exception as exc:

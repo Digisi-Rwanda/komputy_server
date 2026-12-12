@@ -22565,6 +22565,10 @@
                               },
                               "created": {
                                 "type": "number"
+                              },
+                              "waiting": {
+                                "default": 0,
+                                "type": "number"
                               }
                             },
                             "required": [
@@ -22572,7 +22576,8 @@
                               "needs_review",
                               "error",
                               "approved",
-                              "created"
+                              "created",
+                              "waiting"
                             ],
                             "additionalProperties": false
                           },
@@ -22886,6 +22891,9 @@
                                       },
                                       "message": {
                                         "type": "string"
+                                      },
+                                      "code": {
+                                        "type": "string"
                                       }
                                     },
                                     "required": [
@@ -22897,6 +22905,11 @@
                                   }
                                 },
                                 "leaseId": {
+                                  "nullable": true,
+                                  "type": "string"
+                                },
+                                "waitsFor": {
+                                  "default": null,
                                   "nullable": true,
                                   "type": "string"
                                 },
@@ -22924,7 +22937,8 @@
                                 "fields",
                                 "arrays",
                                 "issues",
-                                "leaseId"
+                                "leaseId",
+                                "waitsFor"
                               ],
                               "additionalProperties": false
                             }
@@ -23492,6 +23506,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -23499,7 +23517,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -23813,6 +23832,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -23824,6 +23846,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -23851,7 +23878,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }
@@ -23979,6 +24007,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -23986,7 +24018,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -24300,6 +24333,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24311,6 +24347,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -24338,7 +24379,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }
@@ -24466,6 +24508,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -24473,7 +24519,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -24787,6 +24834,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -24798,6 +24848,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -24825,7 +24880,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }
@@ -25245,6 +25301,9 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -25256,6 +25315,11 @@
                           }
                         },
                         "leaseId": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "waitsFor": {
+                          "default": null,
                           "nullable": true,
                           "type": "string"
                         },
@@ -25283,7 +25347,8 @@
                         "fields",
                         "arrays",
                         "issues",
-                        "leaseId"
+                        "leaseId",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }
@@ -25603,6 +25668,9 @@
                               },
                               "message": {
                                 "type": "string"
+                              },
+                              "code": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -25614,6 +25682,11 @@
                           }
                         },
                         "leaseId": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "waitsFor": {
+                          "default": null,
                           "nullable": true,
                           "type": "string"
                         },
@@ -25641,7 +25714,8 @@
                         "fields",
                         "arrays",
                         "issues",
-                        "leaseId"
+                        "leaseId",
+                        "waitsFor"
                       ],
                       "additionalProperties": false
                     }
@@ -25716,6 +25790,9 @@
                       "properties": {
                         "leaseId": {
                           "type": "string"
+                        },
+                        "waiting": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -25822,6 +25899,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -25829,7 +25910,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -26143,6 +26225,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -26154,6 +26239,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -26181,7 +26271,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }
@@ -26309,6 +26400,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -26316,7 +26411,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -26630,6 +26726,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -26641,6 +26740,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -26668,7 +26772,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }
@@ -26786,6 +26891,10 @@
                             },
                             "created": {
                               "type": "number"
+                            },
+                            "waiting": {
+                              "default": 0,
+                              "type": "number"
                             }
                           },
                           "required": [
@@ -26793,7 +26902,8 @@
                             "needs_review",
                             "error",
                             "approved",
-                            "created"
+                            "created",
+                            "waiting"
                           ],
                           "additionalProperties": false
                         },
@@ -27107,6 +27217,9 @@
                                     },
                                     "message": {
                                       "type": "string"
+                                    },
+                                    "code": {
+                                      "type": "string"
                                     }
                                   },
                                   "required": [
@@ -27118,6 +27231,11 @@
                                 }
                               },
                               "leaseId": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "waitsFor": {
+                                "default": null,
                                 "nullable": true,
                                 "type": "string"
                               },
@@ -27145,7 +27263,8 @@
                               "fields",
                               "arrays",
                               "issues",
-                              "leaseId"
+                              "leaseId",
+                              "waitsFor"
                             ],
                             "additionalProperties": false
                           }

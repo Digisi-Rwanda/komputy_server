@@ -2,6 +2,10 @@
 
 A contract reference (the lease code, or the reference the lease came in with) is a match on its own. Otherwise the
 landlord must match and the address or lease name must share a word; the best such lease wins only if no other ties it.
+
+An amendment can arrive in the same upload as the lease it changes. It then matches that new lease's item instead
+(waits_for), takes the lease once the item is created, and waits until the lease is approved: a change can only be
+recorded on an approved lease.
 """
 
 import re
@@ -45,6 +49,25 @@ def best_match(fields: dict, leases: list[dict]) -> tuple[str | None, str | None
     return None, None
 
 
+def item_candidates(items: list[Any]) -> list[dict]:
+    """Candidate dicts for the new-lease items of an upload (id = the item's row id)."""
+    return [
+        {
+            "id": r.id,
+            "refs": {x for x in (_norm(val(r.fields or {}, "lease_ref")), _norm(r.ref or "")) if x},
+            "lessor": _norm(val(r.fields or {}, "lessor")),
+            "words": _words(f"{val(r.fields or {}, 'location')} {val(r.fields or {}, 'name') or r.name or ''}"),
+        }
+        for r in items
+        if r.action != "amend" and r.status not in ("extracting", "error") and not r.lease_id
+    ]
+
+
+def waits_issue(what: str) -> dict:
+    return {"field": "lease", "level": "warning", "code": "waits",
+            "message": f"Changes {what}. It goes for approval once that lease is approved: nothing to upload again."}
+
+
 async def candidates(conn: Any, tenant_id: str) -> list[dict]:
     lt, ct, vt = table("leases"), table("lease_counterparties"), table("lease_versions")
     rows = (await conn.execute(
@@ -75,7 +98,7 @@ async def target_issues(conn: Any, tenant_id: str, lease_id: str, how: str | Non
     ch = chain_of(vs)
     out: list[dict[str, Any]] = []
     if not ch:
-        out.append({"field": "lease", "level": "error", "message": f"{lease.code} isn't approved yet. Approve it first, then confirm this change."})
+        out.append(waits_issue(f"{lease.code}, which isn't approved yet"))
     elif ch[-1].event == "termination":
         out.append({"field": "lease", "level": "error", "message": f"{lease.code} has already ended."})
     elif is_exempt(ch[0]):
@@ -87,14 +110,20 @@ async def target_issues(conn: Any, tenant_id: str, lease_id: str, how: str | Non
     return out
 
 
-async def resolve(conn: Any, tenant_id: str, fields: dict, lease_id: str | None) -> tuple[str | None, list[dict]]:
-    """(target lease id, issues): the lease the user chose, else the best match."""
+async def resolve(conn: Any, tenant_id: str, fields: dict, lease_id: str | None, siblings: list[Any] | None = None) -> tuple[str | None, list[dict], int | None]:
+    """(target lease id, issues, waits_for): the lease the user chose, else the best existing match, else a new lease
+    from the same upload (its item's row id)."""
     how = None
     if not lease_id:
         lease_id, how = best_match(fields, await candidates(conn, tenant_id))
+    if not lease_id and siblings:
+        item, _ = best_match(fields, item_candidates(siblings))
+        if item is not None:
+            r = next(x for x in siblings if x.id == item)
+            return None, [waits_issue(f"{r.ref or r.name}, a new lease in this upload")], int(item)
     if not lease_id:
-        return None, [{"field": "lease", "level": "error", "message": "We couldn't tell which lease this changes. Choose it below."}]
-    return lease_id, await target_issues(conn, tenant_id, lease_id, how)
+        return None, [{"field": "lease", "level": "error", "message": "We couldn't tell which lease this changes. Choose it below."}], None
+    return lease_id, await target_issues(conn, tenant_id, lease_id, how), None
 
 
 def with_issues(status: str, more: list[dict]) -> str:

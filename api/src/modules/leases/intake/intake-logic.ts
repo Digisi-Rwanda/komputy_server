@@ -5,9 +5,9 @@ import { AMEND_FIELDS, ARRAY_KEYS, CHANGES, FIELDS } from "./fields";
 
 type Row = typeof leaseImportRows.$inferSelect;
 export type FieldValue = { value: string | null; source: "sheet" | "ai" | "form" | "user"; page?: number; quote?: string; confidence?: "high" | "medium" | "low"; note?: string };
-export type Issue = { field: string; level: "error" | "warning"; message: string };
+export type Issue = { field: string; level: "error" | "warning"; message: string; code?: string };
 type Arrays = Record<keyof typeof ARRAY_KEYS, Record<string, FieldValue>[]>;
-export type Item = { id: string; ref: string; name: string; status: string; action: "create" | "amend"; documentId: string | null; fileName: string | null; fields: Record<string, FieldValue>; arrays: Arrays; issues: Issue[]; leaseId: string | null; message?: string; model?: string; tokens?: number; cost?: number };
+export type Item = { id: string; ref: string; name: string; status: string; action: "create" | "amend"; documentId: string | null; fileName: string | null; fields: Record<string, FieldValue>; arrays: Arrays; issues: Issue[]; leaseId: string | null; waitsFor: string | null; message?: string; model?: string; tokens?: number; cost?: number };
 
 const SCALARS = new Set([...FIELDS, ...AMEND_FIELDS].map((f) => f.key));
 const emptyArrays = (): Arrays => ({ payments: [], options: [], components: [] });
@@ -16,13 +16,13 @@ export function serItem(r: Row): Item {
   return {
     id: String(r.id), ref: r.ref, name: r.name, status: r.status ?? "extracting", action: r.action === "amend" ? "amend" : "create", documentId: r.documentId, fileName: r.fileName,
     fields: (r.fields as Record<string, FieldValue>) ?? {}, arrays: { ...emptyArrays(), ...((r.arrays as Partial<Arrays>) ?? {}) },
-    issues: (r.issues as Issue[]) ?? [], leaseId: r.leaseId, ...(r.message && { message: r.message }),
+    issues: (r.issues as Issue[]) ?? [], leaseId: r.leaseId, waitsFor: r.waitsFor == null ? null : String(r.waitsFor), ...(r.message && { message: r.message }),
     ...(r.model && { model: r.model, tokens: r.tokens ?? 0, cost: Number(r.cost ?? 0) }),
   };
 }
 
 export function counts(items: { status: string | null }[]) {
-  const c = { ready: 0, needs_review: 0, error: 0, approved: 0, created: 0 };
+  const c = { ready: 0, needs_review: 0, error: 0, approved: 0, created: 0, waiting: 0 };
   for (const i of items) if (i.status && i.status in c) c[i.status as keyof typeof c]++;
   return c;
 }
@@ -58,6 +58,7 @@ export function applyPatch(it: Item, body: { fields?: Record<string, string | nu
 export function approveBlock(it: Item): string | null {
   if (it.status === "created") return "This lease was already created.";
   if (it.status === "extracting") return "Still reading this file.";
+  if (it.status === "waiting") return "This change waits for its lease to be approved.";
   if (it.status === "error" && it.message) return it.message;
   const errs = it.issues.filter((i) => i.level === "error");
   if (errs.length) return `Fix ${errs.length} error${errs.length > 1 ? "s" : ""} first: ${errs[0].message}`;

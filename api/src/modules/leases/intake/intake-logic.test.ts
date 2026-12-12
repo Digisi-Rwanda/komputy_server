@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { applyPatch, approveBlock, counts, eventOf, pctRatio, providers, type Item } from "./intake-logic";
 
 const item = (o: Partial<Item> = {}): Item => ({
-  id: "1", ref: "HQ", name: "HQ", status: "needs_review", action: "create", documentId: null, fileName: null, leaseId: null, issues: [],
+  id: "1", ref: "HQ", name: "HQ", status: "needs_review", action: "create", documentId: null, fileName: null, leaseId: null, waitsFor: null, issues: [],
   fields: { name: { value: "HQ", source: "ai", page: 1, quote: "HQ", confidence: "high" }, lessor: { value: "Acme", source: "ai", confidence: "low" } },
   arrays: { payments: [{ amount: { value: "100", source: "ai", confidence: "low" }, from: { value: "2027-01-01", source: "ai", confidence: "high", page: 2 } }], options: [], components: [] },
   ...o,
@@ -11,6 +11,7 @@ const item = (o: Partial<Item> = {}): Item => ({
 test("only errors block approval; low confidence is a preview hint", () => {
   expect(approveBlock(item({ issues: [{ field: "end_date", level: "error", message: "End date must be after commencement." }] }))).toMatch(/Fix 1 error first/);
   expect(approveBlock(item())).toBeNull();
+  expect(approveBlock(item({ action: "amend", status: "waiting", waitsFor: "2" }))).toMatch(/waits for its lease/);
   expect(approveBlock(item({ status: "error", message: "AI is off" }))).toBe("AI is off");
   const ok = applyPatch(item(), { fields: { lessor: "Acme" }, arrays: { payments: [{ amount: "100", from: "2027-01-01" }] } });
   expect(approveBlock(item(ok))).toBeNull();
@@ -27,7 +28,7 @@ test("edits become user values; unchanged confident cells keep their evidence", 
 });
 
 test("counts per status", () => {
-  expect(counts([{ status: "ready" }, { status: "ready" }, { status: "created" }, { status: "extracting" }, { status: null }])).toEqual({ ready: 2, needs_review: 0, error: 0, approved: 0, created: 1 });
+  expect(counts([{ status: "ready" }, { status: "ready" }, { status: "created" }, { status: "extracting" }, { status: null }])).toEqual({ ready: 2, needs_review: 0, error: 0, approved: 0, created: 1, waiting: 0 });
 });
 
 test("providers: cloudflare needs account and token, anthropic needs its key", () => {
