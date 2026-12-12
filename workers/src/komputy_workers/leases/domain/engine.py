@@ -533,7 +533,10 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
 
             for acc, dr, cr in slb.initial_lines(s0.slb, s0.start, D(r["additions"]), D(r["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv):
                 if dr or cr:
-                    out.append({**base("initial", "Sale and leaseback: initial recognition"), "account": acc, "debit": s2(dr), "credit": s2(cr)})
+                    j = {**base("initial", "Sale and leaseback: initial recognition"), "account": acc, "debit": s2(dr), "credit": s2(cr)}
+                    if acc == "slb_asset" and cr and s0.slb.carrying_functional is not None:  # a lease in another currency
+                        j["functional"] = s2(-r2(s0.slb.carrying_functional))
+                    out.append(j)
         elif D(r["additions"]) > 0 or D(r["rouAdditions"]) > 0:
             lines = [
                 ["rou_cost", D(r["rouAdditions"]), ZERO],

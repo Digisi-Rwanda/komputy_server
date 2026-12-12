@@ -429,6 +429,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             try:
                 if exempt:
                     expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
+                    if slb_gain:  # the asset leaves at its book value and deferred amounts at the rate they were deferred at
+                        slb_gain = defaultdict(lambda: D0)
+                        for j in fx.translate(b.journals or [], r_, key, lz.currency):
+                            if j["account"] == "slb_gain":
+                                slb_gain[j["month"]] += _d(j["credit"]) - _d(j["debit"])
                 else:
                     rows = fx.rows_from(fx.translate(b.journals or [], r_, key, lz.currency), rows, key, r_[key][0])
                 currency, fx_from = functional, lz.currency
@@ -583,17 +588,21 @@ def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -
         if not m or comm < since or comm > end_date:
             continue
         kind = "a finance lease" if m["leaseback"] == "finance" else "an operating lease"
-        line = (f"On {comm} the company sold {lz['name']} ({lz['code']}), carried at {currency} {m2(_d(m['carryingAmount']))}, for {currency} {m2(_d(m['proceeds']))} "
-                f"(fair value {currency} {m2(_d(m['fairValue']))}) and leased it back under {kind}. ")
+        lc = lz.get("fxFrom") or currency  # the sale's figures are in the lease's currency
+        carried = (f"{currency} {m2(_d(m['carryingFunctional']))}" if m.get("carryingFunctional") not in (None, "") else f"{lc} {m2(_d(m['carryingAmount']))}")
+        line = (f"On {comm} the company sold {lz['name']} ({lz['code']}), carried at {carried}, for {lc} {m2(_d(m['proceeds']))} "
+                f"(fair value {lc} {m2(_d(m['fairValue']))}) and leased it back under {kind}. ")
         parts = []
         if _d(m["recognised"]):
-            parts.append(f"a {'gain' if _d(m['recognised']) > 0 else 'loss'} of {currency} {m2(abs(_d(m['recognised'])))} was recognised at the sale")
+            parts.append(f"a {'gain' if _d(m['recognised']) > 0 else 'loss'} of {lc} {m2(abs(_d(m['recognised'])))} was recognised at the sale")
         if _d(m["deferredGain"]):
-            parts.append(f"{currency} {m2(_d(m['deferredGain']))} was deferred and is released over the lease term"
+            parts.append(f"{lc} {m2(_d(m['deferredGain']))} was deferred and is released over the lease term"
                          + (" (20.33)" if m["leaseback"] == "finance" else ", being the excess of the price over fair value (20.34)"))
         if _d(m["deferredLoss"]):
-            parts.append(f"a loss of {currency} {m2(_d(m['deferredLoss']))} made up for by rent below market was deferred and is released in proportion to the rent (20.34)")
+            parts.append(f"a loss of {lc} {m2(_d(m['deferredLoss']))} made up for by rent below market was deferred and is released in proportion to the rent (20.34)")
         joined = "; ".join(parts)
+        if lc != currency:
+            joined += (f" (amounts in {lc}; in {currency} the price is translated at the rate for the month of the sale, the asset leaves at its carrying amount and deferred amounts are released at the rate they were deferred at)" if parts else "")
         text.append(line + (joined[:1].upper() + joined[1:] + "." if parts else "No profit or loss arose."))
     if not text:
         return None
@@ -620,9 +629,11 @@ def sale_leaseback_note(leases: list[dict], since: str, end_date: str, currency:
         owed = bal_at(lz["rows"], end_date[:7], "slbClosing")
         if comm[:7] < since and not owed:
             continue
-        cur = lambda k, s=s: f"{currency} {m2(_d(s.get(k)))}"  # noqa: E731
+        lc = lz.get("fxFrom") or currency  # the sale's figures are in the lease's currency; the rows are in the functional one
+        cur = lambda k, s=s, lc=lc: f"{lc} {m2(_d(s.get(k)))}"  # noqa: E731
+        carried = f"{currency} {m2(_d(s['carryingFunctional']))}" if s.get("carryingFunctional") not in (None, "") else cur("carryingAmount")
         if s.get("isSale"):
-            line = (f"{lz['name']}: sold on {comm} for {cur('proceeds')} (fair value {cur('fairValue')}, carrying amount {cur('carryingAmount')}) and leased back. "
+            line = (f"{lz['name']}: sold on {comm} for {cur('proceeds')} (fair value {cur('fairValue')}, carrying amount {carried}) and leased back. "
                     f"The right-of-use asset is {cur('rou')}, the part of the carrying amount the leaseback keeps (IFRS 16.100(a)), and the gain on the rights transferred to the buyer is {cur('gain')}.")
             if _d(s.get("financing")):
                 line += (f" The price was {cur('financing')} above fair value: that is financing from the buyer, repaid out of the rent (IFRS 16.101(b)). "

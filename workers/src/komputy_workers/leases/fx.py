@@ -21,8 +21,9 @@ from typing import Any
 
 from komputy_workers.leases.domain.engine import ZERO, D, r2, s2
 
-MONETARY = ("lease_liability", "restoration_provision")
+MONETARY = ("lease_liability", "restoration_provision", "slb_financing")  # the buyer's financing is a financial liability
 HISTORICAL = ("rou_accdep", "depreciation_expense")
+DEFERRED = ("slb_deferred_gain", "slb_deferred_loss")  # IFRS for SMEs: deferred income, non-monetary, released as recognised
 FX_ACCOUNT = "fx_gain_loss"
 Rates = dict[str, tuple[Decimal, Decimal]]  # month -> (closing, average)
 
@@ -77,13 +78,19 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
         for kind, group in entries.items():
             tl = []
             for j in group:
-                rate = hist if j["account"] in HISTORICAL or (j["account"] == "rou_cost" and D(j["credit"]) > 0) else average
-                tl.append(_line(j, j["account"], r2(_signed(j) * rate)))
+                acc, signed = j["account"], _signed(j)
+                if j.get("functional") not in (None, ""):  # carried at its amount in the functional currency (the asset sold)
+                    tl.append(_line(j, acc, D(j["functional"])))
+                elif acc in DEFERRED and fc[acc] and (signed > 0) != (fc[acc] > 0):  # a release, at the rate it was deferred at
+                    tl.append(_line(j, acc, r2(fn[acc] * signed / fc[acc])))
+                else:
+                    rate = hist if acc in HISTORICAL or (acc == "rou_cost" and D(j["credit"]) > 0) else average
+                    tl.append(_line(j, acc, r2(signed * rate)))
             imbalance = sum((_signed(x) for x in tl), ZERO)
             if imbalance:
                 # a derecognition's gain or loss absorbs the gap between the historical and the current rate;
                 # anywhere else it is a rounding cent, which the liability takes and the closing rate trues up
-                pick = next((x for x in tl if x["account"] == "modification_gain_loss"), None)
+                pick = next((x for x in tl if x["account"] in ("modification_gain_loss", "slb_gain")), None)
                 if pick is None and kind == "derecognition":
                     pick = _line(group[0], "modification_gain_loss", ZERO)
                     tl.append(pick)
@@ -112,7 +119,8 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
     for j in journals:
         agg[j["month"]][(j["kind"], j["account"])] += _signed(j)
     out: list[dict[str, Any]] = []
-    liab = rou = ZERO
+    liab = rou = fin = deferred = ZERO
+    has_slb, has_def = any("slbClosing" in r for r in rows), any("slbDeferred" in r for r in rows)
     for r in rows:
         m = r["month"]
         if m > through:
@@ -126,7 +134,14 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
         o_l, o_r = liab, rou
         liab -= acc("lease_liability")
         rou += acc("rou_cost") + acc("rou_accdep")
-        out.append({
+        fin -= acc("slb_financing")
+        deferred -= acc("slb_deferred_gain") + acc("slb_deferred_loss")
+        slb_cols = {
+            **({"slbGain": s2(-acc("slb_gain")), "slbAdditions": s2(-g[("initial", "slb_financing")]), "slbInterest": s2(g[("slb_interest", "slb_interest")]),
+                "slbPayments": s2(g[("slb_payment", "slb_financing")]), "slbFxDiff": s2(-g[("fx", "slb_financing")]), "slbClosing": s2(fin)} if has_slb else {}),
+            **({"slbGain": s2(-acc("slb_gain")), "slbDeferred": s2(deferred)} if has_def else {}),
+        }
+        out.append({**slb_cols,
             "month": m, "periodEnd": r["periodEnd"], "segment": r.get("segment", 0), "hasEvent": r.get("hasEvent", False),
             "liabOpening": s2(o_l), "liabClosing": s2(liab), "rouOpening": s2(o_r), "rouClosing": s2(rou),
             "additions": s2(-g[("initial", "lease_liability")]), "interest": s2(-g[("interest", "lease_liability")]),

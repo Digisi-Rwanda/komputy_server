@@ -12,6 +12,7 @@ from typing import Any
 
 from komputy_workers.leases.domain.dates import add_days, days_between, month_end, month_key, next_month_key
 from komputy_workers.leases.domain.engine import CTX, D, _pair, build_cash_flows, exempt_expense, pv_at, r2, s2
+from komputy_workers.leases.domain.slb import carrying as slb_carrying
 
 SMES = "SMES"
 GUIDE = {"majorPartPct": 75, "substantiallyAllPct": 90}
@@ -141,7 +142,8 @@ def without_slb(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def slb_measure(s: dict[str, Any], cls: str) -> dict[str, Any]:
     """Profit now, and what is deferred, for a finance or operating leaseback (20.33, 20.34)."""
-    p, fv, ca = D(s.get("proceeds")), D(s.get("fairValue")), D(s.get("carryingAmount"))
+    p, fv = D(s.get("proceeds")), D(s.get("fairValue"))
+    ca, ca_fn, ca_rate = slb_carrying(s)
     zero = D(0)
     if cls == "finance":
         gain_def, loss_def = max(p - ca, zero), zero
@@ -150,7 +152,8 @@ def slb_measure(s: dict[str, Any], cls: str) -> dict[str, Any]:
         loss_def = max(zero, min(ca, fv) - p) if p < fv and s.get("rentBelowMarket") else zero
     now = p - ca - gain_def + loss_def
     return {"leaseback": cls, "proceeds": s2(p), "fairValue": s2(fv), "carryingAmount": s2(ca),
-            "recognised": s2(now), "deferredGain": s2(gain_def), "deferredLoss": s2(loss_def), "rentBelowMarket": bool(s.get("rentBelowMarket"))}
+            "recognised": s2(now), "deferredGain": s2(gain_def), "deferredLoss": s2(loss_def), "rentBelowMarket": bool(s.get("rentBelowMarket")),
+            **({"carryingFunctional": s2(ca_fn), "carryingRate": str(ca_rate)} if ca_fn is not None else {})}
 
 
 def _term_months(terms: dict[str, Any]) -> list[str]:
@@ -201,6 +204,10 @@ def slb_journals(m: dict[str, Any], terms: dict[str, Any]) -> tuple[list[dict[st
     now = sum((dr - cr for _, dr, cr in lines), D(0))
     lines.append(("slb_gain", -now if now < 0 else D(0), now if now > 0 else D(0)))
     out = [{**head, "account": a, "debit": s2(dr), "credit": s2(cr)} for a, dr, cr in lines if dr or cr]
+    if m.get("carryingFunctional") not in (None, ""):  # a lease in another currency: the asset leaves the books as it was there
+        for j in out:
+            if j["account"] == "slb_asset":
+                j["functional"] = s2(-D(m["carryingFunctional"]))
     pl: dict[str, Decimal] = defaultdict(lambda: D(0))
     pl[mk0] += now
     for mk, (g, lo) in slb_releases(m, terms).items():

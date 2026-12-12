@@ -342,8 +342,12 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         e.update(slb.errors(t))
         if exempt:
             e["slb"] = "A sale and leaseback can't use the short-term or low-value exemption: answer No to that question."
-        if ent and lease.currency != ent.currency:
-            e["slb"] = f"A sale and leaseback in {lease.currency} isn't built yet: the asset's carrying amount is in {ent.currency}. Record this one outside Komputy for now."
+        s_ = slb.facts(t) or {}
+        if ent and lease.currency != ent.currency:  # IAS 21.21: the carrying amount stays in the functional currency
+            if s_.get("isSale") and not D(s_.get("carryingRate")) > 0:
+                e["slbRate"] = f"Enter the exchange rate on the date of sale: {ent.currency} for one {lease.currency}."
+        elif D(s_.get("carryingRate")):
+            e["slbRate"] = "The rent is in your own currency, so leave the exchange rate empty."
         from komputy_workers.leases.sme import SMES, framework_of
 
         if await framework_of(conn, lease.tenant_id) == SMES:  # Section 20: always a sale; the leaseback's class decides the profit

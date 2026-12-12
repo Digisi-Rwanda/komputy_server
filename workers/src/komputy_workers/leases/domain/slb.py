@@ -1,6 +1,11 @@
 """Sale and leaseback, seller-lessee: IFRS 16.98-103, with 102A (Lease Liability in a Sale and Leaseback, 2022).
 
-Terms carry `saleLeaseback`: {isSale, carryingAmount, fairValue, proceeds, repurchasePrice?}.
+Terms carry `saleLeaseback`: {isSale, carryingAmount, fairValue, proceeds, repurchasePrice?, carryingRate?}.
+
+A lease in another currency: proceeds and fair value are in the lease's currency, the carrying amount stays in the
+functional currency (the asset was on the books there), and carryingRate is the rate on the date of sale (functional
+units per lease unit, IAS 21.21-22). The engine works with the carrying amount in the lease currency; the journal line
+that derecognises the asset keeps its exact functional amount, and on translation the gain takes the difference.
 
 The transfer is a sale (100(a)): the right-of-use asset is the part of the asset's carrying amount that the leaseback
 keeps, carrying amount x (value of the leaseback / fair value), and only the gain on the rights transferred is
@@ -40,6 +45,8 @@ class SaleLeaseback:
     rights: Decimal = ZERO  # what the leaseback is worth at commencement: lease payments + any prepayment
     rou: Decimal = ZERO  # 100(a): carrying amount x rights / fair value
     gain: Decimal = ZERO  # the gain (or loss) on the rights transferred
+    carrying_functional: Decimal | None = None  # a lease in another currency: the carrying amount as it is on the books
+    carrying_rate: Decimal | None = None
 
     def at_commencement(self, comm: str) -> Decimal:
         return sum((f.amount for f in self.flows if f.at <= comm), ZERO)
@@ -55,7 +62,17 @@ class SaleLeaseback:
             "isSale": self.is_sale, "carryingAmount": s2(self.carrying), "fairValue": s2(self.fair_value),
             "proceeds": s2(self.proceeds), "financing": s2(self.financing), "prepayment": s2(self.prepayment),
             "rate": str(self.rate), "rights": s2(self.rights), "rou": s2(self.rou), "gain": s2(self.gain),
+            **({"carryingFunctional": s2(self.carrying_functional), "carryingRate": str(self.carrying_rate)} if self.carrying_functional is not None else {}),
         }
+
+
+def carrying(s: dict[str, Any]) -> tuple[Decimal, Decimal | None, Decimal | None]:
+    """(carrying amount in the lease currency, as on the books or None, the rate or None)."""
+    ca, rate = D(s.get("carryingAmount")), D(s.get("carryingRate"))
+    if rate <= 0:
+        return ca, None, None
+    with localcontext(CTX):
+        return ca / rate, ca, rate
 
 
 def facts(t: dict[str, Any]) -> dict[str, Any] | None:
@@ -77,6 +94,8 @@ def errors(t: dict[str, Any]) -> dict[str, str]:
             e["slbFairValue"] = "Enter the asset's fair value on the date of sale."
         if D(s.get("carryingAmount")) < 0:
             e["slbCarrying"] = "The carrying amount can't be negative."
+        if D(s.get("carryingRate")) < 0:
+            e["slbRate"] = "The exchange rate can't be negative."
     else:
         if D(s.get("repurchasePrice")) < 0:
             e["slbRepurchase"] = "The repurchase price can't be negative."
@@ -111,7 +130,8 @@ def measure(t: dict[str, Any], flows: list[Flow], rate: Decimal, dc: str) -> tup
     if s is None:
         return None, flows
     comm, end = t["commencementDate"], add_days(t["endDate"], 1)
-    pr, fv, ca = D(s.get("proceeds")), D(s.get("fairValue")), D(s.get("carryingAmount"))
+    pr, fv = D(s.get("proceeds")), D(s.get("fairValue"))
+    ca, ca_fn, ca_rate = carrying(s)
     with localcontext(CTX):
         if not s["isSale"]:
             fin_flows = [Flow(f.date, f.at, f.amount, "financing", f.manual) for f in flows]
@@ -120,7 +140,7 @@ def measure(t: dict[str, Any], flows: list[Flow], rate: Decimal, dc: str) -> tup
                 fin_flows.append(Flow(t["endDate"], end, rp, "repurchase", False))
             if sum((f.amount for f in fin_flows), ZERO) < pr:
                 raise ValueError("the payments and repurchase price add up to less than the proceeds, so this can't be a financing")
-            sl = SaleLeaseback(False, ca, fv, pr, pr, ZERO, _effective_rate(fin_flows, pr, comm, dc), fin_flows)
+            sl = SaleLeaseback(False, ca, fv, pr, pr, ZERO, _effective_rate(fin_flows, pr, comm, dc), fin_flows, carrying_functional=ca_fn, carrying_rate=ca_rate)
             return sl, [Flow(f.date, f.at, ZERO, f.kind, f.manual) for f in flows]
         total = _pv(flows, rate, comm, dc)
         fin, pre = max(pr - fv, ZERO), max(fv - pr, ZERO)
@@ -129,7 +149,7 @@ def measure(t: dict[str, Any], flows: list[Flow], rate: Decimal, dc: str) -> tup
         share = fin / total if total else ZERO
         fin_flows = [Flow(f.date, f.at, f.amount * share, "financing", f.manual) for f in flows] if fin else []
         lease = [Flow(f.date, f.at, f.amount - f.amount * share, f.kind, f.manual) for f in flows]
-        sl = SaleLeaseback(True, ca, fv, pr, fin, pre, rate, fin_flows)
+        sl = SaleLeaseback(True, ca, fv, pr, fin, pre, rate, fin_flows, carrying_functional=ca_fn, carrying_rate=ca_rate)
         sl.rights = total - fin + pre
         if sl.rights > fv:
             raise ValueError("the leaseback is worth more than the asset's fair value: check the fair value, the payments or the rate")
@@ -200,4 +220,4 @@ def initial_lines(sl: SaleLeaseback, comm: str, L0: Decimal, R0: Decimal, prepai
     return lines
 
 
-__all__ = ["ROW_KEYS", "SaleLeaseback", "errors", "facts", "initial_lines", "less_financing", "measure", "schedule"]
+__all__ = ["ROW_KEYS", "SaleLeaseback", "carrying", "errors", "facts", "initial_lines", "less_financing", "measure", "schedule"]
