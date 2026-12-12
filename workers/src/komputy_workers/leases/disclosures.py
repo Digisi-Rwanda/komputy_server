@@ -11,7 +11,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from komputy_workers.leases import ifrs18
 from komputy_workers.leases.domain.dates import month_end
@@ -108,6 +108,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             pl["slbGain"] += sum((g for m, g in lz.get("slbGain", {}).items() if start <= m <= end), D0)  # IFRS for SMEs operating leaseback
             pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
             continue
+        pl["fx"] += sum((v for m, v in lz.get("fxPaid", {}).items() if start <= m <= end), D0)  # IAS 21.28, realised on payment
         rows = lz["rows"]
         if not rows:
             continue
@@ -211,7 +212,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         _row("Low-value lease expense", now["pl"]["low_value"], before["pl"]["low_value"]),
         _row("(Gain) or loss on modifications and early ends", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"]),
         *slb_pl(now, before),
-        *([_row("Exchange differences on lease balances", now["pl"]["fx"], before["pl"]["fx"])] if now["pl"]["fx"] or before["pl"]["fx"] else []),
+        *([_row("Exchange differences on leases", now["pl"]["fx"], before["pl"]["fx"])] if now["pl"]["fx"] or before["pl"]["fx"] else []),
         _row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED),
         _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
     ]
@@ -389,6 +390,16 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     functional = entity.currency if entity else ""
     fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
     rates = fx.rates_of(fxv.data if fxv else None)
+    # realised exchange differences on rent paid in the functional currency: posted batches only (reversals net them out)
+    jl, jb = table("lease_journal_lines"), table("lease_journal_batches")
+    fx_paid: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: D0))
+    for lid, month, amt in (await conn.execute(
+        select(jl.c.lease_id, jb.c.period, func.sum(jl.c.debit - jl.c.credit))
+        .select_from(jl.join(jb, jb.c.id == jl.c.batch_id))
+        .where(jl.c.tenant_id == tenant_id, jl.c.kind == "fx_paid", jl.c.account == "fx_gain_loss", jb.c.status == "posted")
+        .group_by(jl.c.lease_id, jb.c.period)
+    )).all():
+        fx_paid[lid][month] += _d(amt)
     out = []
     for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
         vs, b = versions.get(lz.id), books.get(lz.id)
@@ -424,7 +435,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 pass  # stays in its own currency; build() warns that it isn't translated
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain),
+            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "fxPaid": dict(fx_paid.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"),
@@ -642,7 +653,7 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
         ("low_value", [_row("Low-value lease expense", *lv)], lv),
         ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),
         *[(k, [r], (_d(r["values"][0]), _d(r["values"][1]))) for k, r in zip(("gainLoss", "interest"), slb_pl(now, before, both=True), strict=True) if r is not None],
-        *([("fx", [_row("Exchange differences on lease balances", *fxd)], fxd)] if any(fxd) else []),
+        *([("fx", [_row("Exchange differences on leases", *fxd)], fxd)] if any(fxd) else []),
         ("variable", [_row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED)], None),
         ("interest", [_row("Interest on lease liabilities", *intr)], intr),
     ]

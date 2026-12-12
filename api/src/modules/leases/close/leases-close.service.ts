@@ -75,6 +75,10 @@ export class LeasesCloseService {
           select round(coalesce(sum(case when currency is not null and paid_in = currency and expected_functional is not null and expected <> 0
                                      then amount * expected_functional / expected else amount end), 0), 2)::text as s
           from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t}`))[0].s : "0",
+        paymentsFx: c ? (await rows<{ s: string }>(tx, sql`
+          select coalesce(sum(p.amount - p.expected_functional), 0)::numeric(20,2)::text as s from ${leaseActualPayments} p
+          where p.close_id = ${c.id} and p.tenant_id = ${t} and p.match = 'matched' and p.currency is not null and p.expected_functional is not null
+            and p.paid_in = (select currency from ${leaseEntities} where tenant_id = ${t} limit 1) and p.currency <> p.paid_in`))[0].s : "0.00",
         issues, reconciliations: c ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
       };
     });
@@ -248,6 +252,7 @@ export class LeasesCloseService {
         const b = await this.batch(tx, t, c.batchId);
         if (!b) throw leaseInvalid("Generate the journal batch first.");
         if (b.createdBy === u.id) throw leaseForbidden("You generated this batch, so someone else must approve it.");
+        await this.addPaidFx(tx, t, c.id, b.id);
         await tenantScoped(tx, leaseJournalBatches, t).update({ status: "approved", approvedBy: u.id, approvedAt: new Date() }, eq(leaseJournalBatches.id, b.id));
       }
       await this.setSteps(tx, t, c, completeStepState(steps, sid, u.id, new Date().toISOString(), note, is.warnings.length > 0));
@@ -358,6 +363,26 @@ export class LeasesCloseService {
       await audit(tx, this.audit, "close.payment", "leases.close", key, { reference: p.reference, resolution }, note || undefined);
       return { ok: true as const };
     });
+  }
+
+  /**
+   * IAS 21.28: rent for a lease in another currency is in the batch at the month's average rate; when the bank paid it in
+   * the functional currency, the difference to what was paid is a realised exchange difference. One balanced pair per
+   * matched payment (cash against fx_gain_loss), written when the batch is approved, replacing any from an earlier approval.
+   */
+  private async addPaidFx(tx: Tx, t: string, closeId: string, batchId: string) {
+    const home = (await entityOf(tx, t))?.currency ?? "";
+    await tx.execute(sql`delete from ${leaseJournalLines} where batch_id = ${batchId} and tenant_id = ${t} and kind = 'fx_paid'`);
+    if (!home) return;
+    await tx.execute(sql`
+      with d as (select lease_id, amount - expected_functional as diff from ${leaseActualPayments}
+                 where close_id = ${closeId} and tenant_id = ${t} and match = 'matched' and lease_id is not null and currency is not null
+                   and currency <> ${home} and paid_in = ${home} and expected_functional is not null and amount <> expected_functional)
+      insert into ${leaseJournalLines} (tenant_id, batch_id, lease_id, account, kind, debit, credit, catch_up)
+      select ${t}, ${batchId}, lease_id, x.account, 'fx_paid', x.debit, x.credit, false
+      from d cross join lateral (values
+        ('fx_gain_loss', greatest(diff, 0), greatest(-diff, 0)),
+        ('cash_payable', greatest(-diff, 0), greatest(diff, 0))) x(account, debit, credit)`);
   }
 
   /** Add (+1) or remove (-1) a batch's signed amounts to posted balances, in SQL. */

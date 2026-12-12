@@ -112,5 +112,25 @@ def test_notes_show_exchange_differences_and_the_policy():
     vals = {r["label"]: D(r["values"][0]) for r in liab}
     assert vals["Opening"] + vals["New leases"] + vals["Interest"] + vals["Lease payments"] + vals["Exchange differences"] == vals["Closing"]
     pl = {r["label"]: r["values"][0] for r in next(n for n in pack["notes"] if n["id"] == "pl")["tables"][0]["rows"]}
-    assert D(pl["Exchange differences on lease balances"]) > 0
+    assert D(pl["Exchange differences on leases"]) > 0
     assert any("Leases in USD are measured in that currency and translated into RWF" in t for t in next(n for n in pack["notes"] if n["id"] == "policy")["text"])
+
+
+def test_realised_differences_on_payment_reach_profit_or_loss():
+    """IAS 21.28: rent paid in RWF at a rate other than the month's average; the posted difference is in profit or loss."""
+    from komputy_workers.leases.disclosures import build
+
+    c = _lease()
+    ms = _months(36)
+    rates = {m: (D(1300 + 10 * (i + 1)), D(1300 + 10 * i + 5)) for i, m in enumerate(ms)}
+    rows = fx.rows_from(fx.translate(c.journals, rates, "2026-12", "USD"), c.rows, "2026-12", rates["2026-12"][0])
+    base = {"code": "U1", "name": "Nairobi office", "assetClass": "property", "currency": "RWF", "fxFrom": "USD", "exempt": None, "rows": rows,
+            "expense": {}, "rate": D("0.06"), "commencement": "2026-01-01", "options": [], "indexLinked": False}
+
+    def fx_pl(lz):
+        pack = build([lz], "2026-12", 1, "RWF", {}, [])
+        return D(next(r for r in next(n for n in pack["notes"] if n["id"] == "pl")["tables"][0]["rows"] if r["label"] == "Exchange differences on leases")["values"][0])
+
+    without = fx_pl(base)
+    with_paid = fx_pl({**base, "fxPaid": {"2026-03": D("11600"), "2026-07": D("-8400"), "2025-12": D("999")}})
+    assert with_paid - without == D("3200.00")  # 11,600 loss and 8,400 gain in the year; the prior-year one stays out

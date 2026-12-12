@@ -18,6 +18,8 @@ export const PeriodsOut = z.array(z.object({ key: z.string(), status: z.string()
 export const CloseOut = z.object({
   period: z.string(), periodStatus: z.string(), started: z.boolean(), startedBy: z.string().nullable(), startedAt: z.string().nullable(),
   steps: z.array(Step), batchId: z.string().nullable(), batchCode: z.string().nullable(), batchStatus: z.string().nullable(), payments: z.array(Payment), /** In the functional currency: a line paid in a lease's own currency is translated at the rate it was expected at. */ paymentsTotal: decimal,
+  /** Realised exchange difference on foreign-lease rent paid in the functional currency (a loss is positive); posted when the batch is approved. */
+  paymentsFx: decimal.default("0.00"),
   issues: z.record(z.string(), z.object({ errors: z.array(z.string()), warnings: z.array(z.string()) })), reconciliations: z.array(Recon), sourceChecksum: z.string(),
 });
 export const OkOut = z.object({ ok: z.literal(true) });

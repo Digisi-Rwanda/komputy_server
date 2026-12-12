@@ -27560,6 +27560,11 @@
                           "type": "string",
                           "pattern": "^-?\\d+(\\.\\d+)?$"
                         },
+                        "paymentsFx": {
+                          "default": "0.00",
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d+)?$"
+                        },
                         "issues": {
                           "type": "object",
                           "additionalProperties": {
@@ -27639,6 +27644,7 @@
                         "batchStatus",
                         "payments",
                         "paymentsTotal",
+                        "paymentsFx",
                         "issues",
                         "reconciliations",
                         "sourceChecksum"
