@@ -3,6 +3,7 @@ from datetime import date
 from typing import Any
 
 from komputy_workers.contracts import LeasesEventPreviewPayload
+from komputy_workers.leases import sme
 from komputy_workers.leases.common import (
     D,
     chain_of,
@@ -95,11 +96,19 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         if errs:
             return {**empty, "errors": errs}
         c = compute(segment_inputs([*ch, v]), await day_count(conn, payload.tenantId))
+        smes = await sme.framework_of(conn, payload.tenantId) == sme.SMES
+        tr = await sme.treatment_of(conn, lease.id) if smes else None
     month = month_key(v.effective_date.isoformat())
+    seg = c.segments[-1].to_json()
+    if smes and (v.event == "index" or (tr or "").startswith("operating")):
+        # IFRS for SMEs: an operating lease has no liability to remeasure, and on a finance lease an index change is
+        # contingent rent expensed as paid (20.11). The change is still recorded so the payments and expense follow it.
+        keep = {"L0": seg["liabBefore"], "R0": seg["rouBefore"], "liabAdj": "0.00", "rouAdj": "0.00", "derecLiab": "0.00", "derecRou": "0.00", "gainLoss": "0.00"}
+        return {"errors": {}, "ok": c.ok, "segment": {**seg, **keep}, "journals": [], "draft": draft_of(v)}
     return {
         "errors": {},
         "ok": c.ok,
-        "segment": c.segments[-1].to_json(),
+        "segment": seg,
         "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition")],
         "draft": draft_of(v),
     }

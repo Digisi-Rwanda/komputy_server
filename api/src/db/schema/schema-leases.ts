@@ -186,8 +186,32 @@ export const leaseBooks = pgTable(
     journals: jsonb("journals").notNull(),
     segments: jsonb("segments").notNull(),
     computedAt: tz("computed_at").defaultNow().notNull(),
+    /** capitalised (IFRS 16 or SMEs finance lease) | expensed (IFRS 16 exemption) | operating | operating_as_paid (SMEs 20.15(b)). */
+    treatment: varchar("treatment", { length: 24 }).default("capitalised").notNull(),
+    /** IFRS for SMEs: {class, decided, reasons[]} as the engine applied it; null under full IFRS. */
+    classification: jsonb("classification"),
   },
   (t) => [index("ix_lease_books_tenant_id").on(t.tenantId)],
+);
+
+/**
+ * IFRS for SMEs Section 20: a reviewer's finance / operating decision for a lease and the facts behind it. Without a
+ * decision the engine applies its own suggestion from the 20.5 situations (stored on lease_books.classification).
+ */
+export const leaseClassifications = pgTable(
+  "lease_classifications",
+  {
+    leaseId: varchar("lease_id", { length: 26 }).primaryKey().references(() => leases.id, { onDelete: "cascade" }),
+    tenantId: tenantId(),
+    decision: varchar("decision", { length: 16 }), // finance | operating | null = follow the suggestion
+    /** transfersOwnership, specialised (bool), economicLifeYears (number), fairValue (decimal string), inflationLinked (bool) */
+    facts: jsonb("facts").default({}).notNull(),
+    rationale: text("rationale").default("").notNull(),
+    decidedBy: varchar("decided_by", { length: 26 }),
+    decidedAt: tz("decided_at"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("ix_lease_classifications_tenant_id").on(t.tenantId)],
 );
 
 export const leaseDocuments = pgTable(

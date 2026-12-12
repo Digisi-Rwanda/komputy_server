@@ -18267,10 +18267,14 @@
                           "enum": [
                             true
                           ]
+                        },
+                        "recalculated": {
+                          "type": "number"
                         }
                       },
                       "required": [
-                        "ok"
+                        "ok",
+                        "recalculated"
                       ],
                       "additionalProperties": false
                     }
@@ -19556,6 +19560,222 @@
                       },
                       "required": [
                         "rev"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesRegister"
+        ]
+      }
+    },
+    "/api/leases/register/{id}/classification": {
+      "get": {
+        "operationId": "LeasesRegisterController_classification",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "framework": {
+                          "type": "string"
+                        },
+                        "treatment": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "applied": {
+                          "nullable": true,
+                          "type": "object",
+                          "properties": {
+                            "class": {
+                              "type": "string"
+                            },
+                            "suggested": {
+                              "type": "string"
+                            },
+                            "decided": {
+                              "type": "boolean"
+                            },
+                            "reasons": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "inflationLinked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "class",
+                            "suggested",
+                            "decided",
+                            "reasons",
+                            "inflationLinked"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "decision": {
+                          "nullable": true,
+                          "type": "string",
+                          "enum": [
+                            "finance",
+                            "operating"
+                          ]
+                        },
+                        "rationale": {
+                          "type": "string"
+                        },
+                        "facts": {
+                          "type": "object",
+                          "properties": {
+                            "transfersOwnership": {
+                              "type": "boolean"
+                            },
+                            "specialised": {
+                              "type": "boolean"
+                            },
+                            "economicLifeYears": {
+                              "nullable": true,
+                              "type": "number"
+                            },
+                            "fairValue": {
+                              "nullable": true,
+                              "type": "string"
+                            },
+                            "inflationLinked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "decidedBy": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "decidedAt": {
+                          "nullable": true,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "framework",
+                        "treatment",
+                        "applied",
+                        "decision",
+                        "rationale",
+                        "facts",
+                        "decidedBy",
+                        "decidedAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesRegister"
+        ]
+      },
+      "put": {
+        "operationId": "LeasesRegisterController_classify",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassifyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      },
+                      "required": [
+                        "ok"
                       ],
                       "additionalProperties": false
                     }
@@ -28768,6 +28988,10 @@
                         "currency": {
                           "type": "string"
                         },
+                        "framework": {
+                          "default": "IFRS",
+                          "type": "string"
+                        },
                         "leases": {
                           "type": "number"
                         },
@@ -28900,6 +29124,7 @@
                         "fyFrom",
                         "priorPeriodEnd",
                         "currency",
+                        "framework",
                         "leases",
                         "exemptLeases",
                         "warnings",
@@ -33892,6 +34117,13 @@
                         "today": {
                           "type": "string"
                         },
+                        "framework": {
+                          "type": "string",
+                          "enum": [
+                            "IFRS16",
+                            "SMES"
+                          ]
+                        },
                         "rules": {
                           "type": "array",
                           "items": {
@@ -34071,6 +34303,7 @@
                       },
                       "required": [
                         "today",
+                        "framework",
                         "rules",
                         "upcoming"
                       ],
@@ -34375,6 +34608,10 @@
         "properties": {}
       },
       "BulkSubmitDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "ClassifyDto": {
         "type": "object",
         "properties": {}
       },

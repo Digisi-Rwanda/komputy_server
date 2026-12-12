@@ -1,11 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from "@nestjs/common";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { dto } from "@/core/http/dto";
 import { Route } from "@/core/http/route";
 import { CompleteIn, UploadIn, UploadOut } from "../common";
 import {
-  AddEventDto, AuditOut, BulkSubmitDto, BulkSubmitOut, PreviewOut, CalcOut, CounterpartiesOut, CounterpartyDto, CreatedOut, CreateDto, DecisionDto, DocOut, DupOut, EventDto, IdOut, LeaseOut, ListOut, ListQueryDto, OkOut, PatchDto,
+  AddEventDto, AuditOut, BulkSubmitDto, BulkSubmitOut, ClassificationOut, ClassifyDto, PreviewOut, CalcOut, CounterpartiesOut, CounterpartyDto, CreatedOut, CreateDto, DecisionDto, DocOut, DupOut, EventDto, IdOut, LeaseOut, ListOut, ListQueryDto, OkOut, PatchDto,
   RateOut, RateOverrideDto, RateQueryDto, RevDto, RevOut, ScheduleOut, SubmitDto, UrlOut, VersionsOut, ViewDto, ViewsOut, CpiOut, CpiDto } from "./leases-register.dto";
 import { LeasesRegisterService } from "./leases-register.service";
 
@@ -60,6 +60,14 @@ export class LeasesRegisterController {
   @Get(":id")
   @Route({ auth: "user", permission: "leases.view", out: LeaseOut })
   get(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.get(u, id); }
+
+  @Get(":id/classification")
+  @Route({ auth: "user", permission: "leases.view", out: ClassificationOut })
+  classification(@Param("id") id: string, @CurrentUser() u: SessionUser) { return this.svc.classification(u, id); }
+
+  @Put(":id/classification")
+  @Route({ auth: "user", permission: "leases.review", out: OkOut })
+  classify(@Param("id") id: string, @Body() b: ClassifyDto, @CurrentUser() u: SessionUser) { return this.svc.classify(u, id, b); }
 
   @Patch(":id")
   @Route({ auth: "user", permission: "leases.prepare", out: RevOut })

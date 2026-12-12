@@ -9,7 +9,7 @@ const Rule = z.object({
 });
 const Upload = z.object({ id: z.string(), fileName: z.string(), status: z.string(), message: z.string().nullable(), proposals: z.number(), model: z.string().nullable(), cost: z.string().nullable(), createdAt: z.string() });
 export const RulebookOut = z.object({ today: z.string(), rules: z.array(Rule), inForce: z.array(z.string()), uploads: z.array(Upload) });
-export const InForceOut = z.object({ today: z.string(), rules: z.array(Rule), upcoming: z.array(Rule) });
+export const InForceOut = z.object({ today: z.string(), framework: z.enum(["IFRS16", "SMES"]), rules: z.array(Rule), upcoming: z.array(Rule) });
 
 const Fields = {
   framework: z.string().min(1).max(32), ref: z.string().min(1).max(200), title: z.string().min(1).max(200), summary: z.string().min(1).max(4000),

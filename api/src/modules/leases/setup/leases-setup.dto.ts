@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { dto } from "@/core/http/dto";
 
-export const EntityIn = z.object({ name: z.string().max(200), bookName: z.string().max(200), currency: z.string().max(8), country: z.string().max(100).optional(), fyStartMonth: z.coerce.number().int().optional() });
+export const EntityIn = z.object({ name: z.string().max(200), bookName: z.string().max(200), currency: z.string().max(8), country: z.string().max(100).optional(), fyStartMonth: z.coerce.number().int().optional(), framework: z.enum(["IFRS16", "SMES"]).optional() });
 export class EntityDto extends dto(EntityIn) {}
 export const PeriodIn = z.object({ key: z.string().max(7) });
 export class PeriodDto extends dto(PeriodIn) {}
@@ -24,3 +24,4 @@ export const SetupOut = z.object({
 });
 export const VersionOut = z.object({ version: z.number() });
 export const OkOut = z.object({ ok: z.literal(true) });
+export const EntityOut = z.object({ ok: z.literal(true), recalculated: z.number() });

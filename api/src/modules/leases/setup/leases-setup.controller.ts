@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, ParseIntPipe, Post, Put } from "@nestjs/c
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
-import { EntityDto, OkOut, PeriodDto, SetupDecisionDto, SetupDto, SetupOut, VersionOut } from "./leases-setup.dto";
+import { EntityDto, EntityOut, OkOut, PeriodDto, SetupDecisionDto, SetupDto, SetupOut, VersionOut } from "./leases-setup.dto";
 import { LeasesSetupService } from "./leases-setup.service";
 
 /** /api/leases/setup (owner: N3). Every handler uses @Route({...}). */
@@ -15,7 +15,7 @@ export class LeasesSetupController {
   get(@CurrentUser() u: SessionUser) { return this.svc.get(u); }
 
   @Put("entity")
-  @Route({ auth: "user", permission: "workspace.update", out: OkOut })
+  @Route({ auth: "user", permission: "workspace.update", out: EntityOut })
   entity(@Body() b: EntityDto, @CurrentUser() u: SessionUser) { return this.svc.saveEntity(u, b); }
 
   @Post("periods")

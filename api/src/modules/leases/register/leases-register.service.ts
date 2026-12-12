@@ -14,6 +14,7 @@ import {
   auditLogs,
   files,
   leaseBooks,
+  leaseClassifications,
   leaseCounterparties,
   leaseDocuments,
   leaseEntities,
@@ -67,10 +68,12 @@ import {
   type LeaseRow,
   type UploadIn,
   type VersionRow,
+  recalcBooks,
 } from "../common";
 import type { z } from "zod";
 import { LeasesPyJobs, raiseEngineErrors } from "../py-jobs";
 import type {
+  ClassifyDto,
   CreateDto,
   EventDto,
   ListQueryDto,
@@ -467,6 +470,42 @@ export class LeasesRegisterService {
     return this.tx.run(async (tx) => {
       const { lease, vs } = await loadLease(tx, t, leaseId);
       return this.serialize(tx, t, lease, vs);
+    });
+  }
+
+  /** IFRS for SMEs: how the lease is classified (the engine's applied class with reasons, and the reviewer's decision). */
+  classification(u: SessionUser, leaseId: string) {
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const { lease } = await loadLease(tx, t, leaseId);
+      const e = await entityOf(tx, t);
+      const [b] = await tenantScoped(tx, leaseBooks, t).select(eq(leaseBooks.leaseId, lease.id));
+      const [c] = await tenantScoped(tx, leaseClassifications, t).select(eq(leaseClassifications.leaseId, lease.id));
+      const applied = (b?.classification ?? null) as { class: string; suggested: string; decided: boolean; reasons: string[]; inflationLinked: boolean } | null;
+      return {
+        framework: e?.framework ?? "IFRS16", treatment: b?.treatment ?? null,
+        applied: applied && { class: applied.class, suggested: applied.suggested, decided: applied.decided, reasons: applied.reasons ?? [], inflationLinked: !!applied.inflationLinked },
+        decision: (c?.decision as "finance" | "operating" | null) ?? null, rationale: c?.rationale ?? "", facts: (c?.facts ?? {}) as Record<string, never>,
+        decidedBy: c?.decidedBy ?? null, decidedAt: c?.decidedAt ? iso(c.decidedAt) : null,
+      };
+    });
+  }
+
+  /** A reviewer confirms or overrides the class and records the facts; the books are recalculated with it. */
+  classify(u: SessionUser, leaseId: string, b: ClassifyDto) {
+    need.review(u);
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const { lease } = await loadLease(tx, t, leaseId);
+      const e = await entityOf(tx, t);
+      if (e?.framework !== "SMES") throw leaseInvalid("Finance and operating classification applies to companies on IFRS for SMEs. Change the framework in Settings first.");
+      if (b.decision && !b.rationale.trim()) throw leaseInvalid("Say why the lease is a finance or an operating lease.", "rationale");
+      const vals = { decision: b.decision, facts: b.facts, rationale: b.rationale.trim(), decidedBy: u.id, decidedAt: new Date(), updatedAt: new Date() };
+      await tx.insert(leaseClassifications).values({ leaseId: lease.id, tenantId: t, ...vals })
+        .onConflictDoUpdate({ target: leaseClassifications.leaseId, set: vals });
+      await recalcBooks(tx, this.outbox, t, u.id, [lease.id]);
+      await audit(tx, this.audit, "lease.classify", "leases.lease", lease.id, { decision: b.decision, facts: b.facts }, b.rationale);
+      return { ok: true as const };
     });
   }
 

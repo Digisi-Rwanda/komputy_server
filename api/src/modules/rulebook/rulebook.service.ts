@@ -9,10 +9,12 @@ import type { SessionUser } from "@/core/http/context";
 import { AppError } from "@/core/http/errors";
 import { MAX_UPLOAD_BYTES, PART_BYTES, StorageService } from "@/core/storage/storage.service";
 import { files, ifrsRules, ifrsRuleUploads } from "@/db/schema";
+import { entityOf, tid } from "@/modules/leases/common";
 import { approveProblem, inForce, upcoming } from "./rulebook.logic";
 import type { RuleCompleteDto, RuleDraftDto, RulePatchDto, RuleUploadDto, RuleUploadOut } from "./rulebook.dto";
 
 const PURPOSE = "ifrs-rulebook";
+const SME_FRAMEWORK = "IFRS for SMEs";
 const TYPES = /\.(pdf|docx)$/i;
 const invalid = (m: string) => new AppError(422, "rule_invalid", m);
 const notFound = (m = "Not found.") => new AppError(404, "not_found", m);
@@ -46,12 +48,16 @@ export class RulebookService {
     });
   }
 
-  /** Workspaces: the provisions in force today, and approved changes still to come. */
-  current() {
+  /** Workspaces: the provisions in force today, and approved changes still to come, for the company's framework
+   *  (IFRS for SMEs Section 20, or full IFRS). */
+  current(u: SessionUser) {
     return this.tx.run(async (tx) => {
-      const rows = await tx.select().from(ifrsRules).where(eq(ifrsRules.status, "approved"));
+      const e = await entityOf(tx, tid(u));
+      const framework = e?.framework === "SMES" ? "SMES" : "IFRS16";
+      const mine = (r: Rule) => (r.framework === SME_FRAMEWORK) === (framework === "SMES");
+      const rows = (await tx.select().from(ifrsRules).where(eq(ifrsRules.status, "approved"))).filter(mine);
       const d = today();
-      return { today: d, rules: inForce(rows, d).map(ser), upcoming: upcoming(rows, d).map(ser) };
+      return { today: d, framework, rules: inForce(rows, d).map(ser), upcoming: upcoming(rows, d).map(ser) };
     });
   }
 

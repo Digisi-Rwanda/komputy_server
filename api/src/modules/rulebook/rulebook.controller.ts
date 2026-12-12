@@ -50,5 +50,5 @@ export class LeasesRulebookController {
 
   @Get()
   @Route({ auth: "user", permission: "leases.view", out: InForceOut })
-  current() { return this.svc.current(); }
+  current(@CurrentUser() u: SessionUser) { return this.svc.current(u); }
 }

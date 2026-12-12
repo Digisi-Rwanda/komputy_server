@@ -112,3 +112,27 @@ def test_no_leases() -> None:
     pack = build([], "2026-12", 1, "RWF", {}, list(ITEMS))
     assert _val(_note(pack, "liabilities")["tables"][0], "Closing") == 0
     assert "does not use the short-term lease exemption" in " ".join(_note(pack, "policy")["text"])
+
+
+def test_smes_notes() -> None:
+    from komputy_workers.leases.disclosures import SME_ITEMS, build_smes
+
+    fin = _lease("F1", "vehicles", "2026-01-01", "2030-12-31", "500000")
+    fin["classification"] = {"class": "finance", "decided": True}
+    op = _short("O1", "2025-01-01", "2034-12-31", "2000000")
+    op.update(exempt="operating", assetClass="property", classification={"class": "operating", "decided": False})
+    pack = build_smes([fin, op], "2026-12", 1, "RWF", list(SME_ITEMS), "Acme Ltd")
+    assert pack["framework"] == "IFRS for SMEs" and pack["leases"] == 1 and pack["exemptLeases"] == 1
+    assert any("not yet confirmed" in w for w in pack["warnings"])
+    fp = _note(pack, "finance_payments")["tables"][0]
+    assert _val(fp, "Not later than one year") == Decimal("6000000.00")
+    assert _val(fp, "Finance lease obligations") == _val(_note(pack, "finance")["tables"][1], "Finance lease obligations")
+    opp = _note(pack, "operating")["tables"][0]
+    assert _val(opp, "Not later than one year") == Decimal("24000000.00")
+    assert _val(opp, "Later than five years") == Decimal("72000000.00")  # Jan 2032 to Dec 2034, 36 payments
+    pl = _note(pack, "pl")["tables"][0]
+    assert abs(_val(pl, "Operating lease payments recognised as an expense") - Decimal("240000000") * 365 / 3652) < Decimal("1")  # straight line by day
+    assert _val(pl, "Operating lease payments recognised as an expense", 1) > 0  # 2025 comparative
+    assert all(c["status"] == "included" for c in pack["checklist"])
+    assert "Section 20" in _note(pack, "policy")["text"][0]
+    assert workbook(pack)[:2] == b"PK"

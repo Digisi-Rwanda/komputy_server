@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy.dialects.postgresql import insert
 
 from komputy_workers.contracts import LeasesCalculatePayload
+from komputy_workers.leases import rules, sme
 from komputy_workers.leases.common import (
     PENDING,
     chain_of,
@@ -29,15 +30,27 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
     if not chain:
         raise invalid("Nothing approved to book.")
     inputs = segment_inputs(chain)
-    cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION})
+    fw = await sme.framework_of(conn, lease.tenant_id)
     exempt = is_exempt(chain[0])
-    if exempt:
-        rows, journals, segs = [], exempt_expense(chain[-1].terms), []
-    else:
-        c = compute(inputs, dc)
-        if not c.ok:
+    treatment, classification = ("expensed" if exempt else "capitalised"), None
+    if fw == sme.SMES:  # IFRS for SMEs Section 20: finance or operating
+        row = await sme.decision_of(conn, lease.tenant_id, lease.id)
+        cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION, "framework": fw,
+                        "sme": [row.decision, row.facts] if row is not None else None})
+        b = await sme.sme_books(conn, chain, row, dc)
+        if not b["ok"]:
             raise invalid("The approved chain fails its integrity checks; nothing was saved.")
-        rows, journals, segs = c.rows, c.journals, [s.to_json() for s in c.segments]
+        rows, journals, segs = b["rows"], b["journals"], b["segments"]
+        treatment, classification, exempt = b["treatment"], b["classification"], b["treatment"] != "capitalised"
+    else:
+        cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION})
+        if exempt:
+            rows, journals, segs = [], exempt_expense(chain[-1].terms), []
+        else:
+            c = compute(inputs, dc)
+            if not c.ok:
+                raise invalid("The approved chain fails its integrity checks; nothing was saved.")
+            rows, journals, segs = c.rows, c.journals, [s.to_json() for s in c.segments]
     vals = {
         "chain_checksum": cks,
         "engine_version": ENGINE_VERSION,
@@ -47,7 +60,9 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
         "segments": segs,
         "computed_at": now(),
     }
-    t = table("lease_books")
+    t = await sme.books_table(conn)
+    if "treatment" in t.c:  # columns from migration 0013; a worker reflected before it simply doesn't write them
+        vals |= {"treatment": treatment, "classification": classification}
     await conn.execute(
         insert(t)
         .values(lease_id=lease.id, tenant_id=lease.tenant_id, **vals)
@@ -72,7 +87,20 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
         if errs:
             return {"errors": errs, "liability": None, "rou": None, "checksOk": False, "rows": 0, "computation": None}
         vt = table("lease_versions")
-        if is_exempt(v):
+        fw = await sme.framework_of(conn, payload.tenantId)
+        off_books = is_exempt(v)
+        if fw == sme.SMES and not off_books:  # an SME's operating lease isn't on the balance sheet either
+            ch = chain_of(vs)
+            if ch:
+                tr = await sme.treatment_of(conn, lease.id)
+                off_books = bool(tr and tr.startswith("operating"))
+            else:
+                c0 = compute(segment_inputs([v]), dc)
+                s0 = c0.segments[0]
+                row = await sme.decision_of(conn, payload.tenantId, lease.id)
+                guide = await rules.params(conn, "sme_lease_classification", v.terms["commencementDate"])
+                off_books = sme.classify(v, s0.L0 + s0.prepaid, row, guide)["class"] == "operating"
+        if off_books:
             await conn.execute(
                 vt.update()
                 .where(vt.c.id == v.id)
@@ -93,6 +121,8 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
             raise UserFacingError("LEASE_INVALID", f"The schedule can't be calculated: {e}") from e
         seg = c.segments[-1]
         liab, rou = seg.L0.quantize(C), seg.R0.quantize(C)
+        if fw == sme.SMES and v.event == "index":  # 20.11: contingent rent, the liability doesn't change
+            liab, rou = seg.liab_before.quantize(C), seg.rou_before.quantize(C)
         await conn.execute(
             vt.update()
             .where(vt.c.id == v.id)

@@ -159,6 +159,16 @@ export const audit = (
 ) =>
   a.record(tx, { action: `leases.${action}`, entity, entityId, after, reason });
 
+/** Queue a books recalculation (Python leases.calculate, mode books) for each lease with an approved version. */
+export async function recalcBooks(tx: Tx, outbox: OutboxService, tenantId: string, userId: string, leaseIds?: string[]) {
+  const vs = await tenantScoped(tx, leaseVersions, tenantId).select(and(eq(leaseVersions.status, "approved"), ...(leaseIds ? [inArray(leaseVersions.leaseId, leaseIds)] : [])));
+  const last = new Map<string, { id: string; n: number }>();
+  for (const v of vs) if ((last.get(v.leaseId)?.n ?? -1) < v.n) last.set(v.leaseId, { id: v.id, n: v.n });
+  for (const [leaseId, v] of last) await outbox.add(tx, { type: "leases.calculate", payload: { tenantId, leaseId, versionId: v.id, mode: "books", requestedBy: userId } });
+  return last.size;
+}
+export const FRAMEWORKS = { IFRS16: "IFRS 16 (2016, as amended)", SMES: "IFRS for SMEs Section 20 (third edition, 2025)" } as const;
+
 // ─── Setup lookups ─────────────────────────────────────────────────────────
 export async function entityOf(tx: Tx, tenantId: string, lock = false) {
   const q = tenantScoped(tx, leaseEntities, tenantId).select();

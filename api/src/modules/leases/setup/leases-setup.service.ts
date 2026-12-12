@@ -9,7 +9,7 @@ import type { SessionUser } from "@/core/http/context";
 import { principalOf } from "@/core/auth/principal";
 import { leaseEntities, leasePeriods, leases, leaseSetupVersions } from "@/db/schema";
 import { ASSET_CLASSES, decStr, isDecimal, isIsoDate, isMonthKey, legacyRole, SETUP_KINDS } from "@/domain/leases";
-import { audit, entityOf, iso, leaseConflict, leaseForbidden, leaseInvalid, leaseNotFound, members, need, notify, serSetup, setupStatus, setupVersions, tid } from "../common";
+import { audit, entityOf, FRAMEWORKS, recalcBooks, iso, leaseConflict, leaseForbidden, leaseInvalid, leaseNotFound, members, need, notify, serSetup, setupStatus, setupVersions, tid } from "../common";
 import type { EntityDto, SetupDto } from "./leases-setup.dto";
 
 const LABEL: Record<string, string> = { gl: "GL mapping", curves: "Discount rate curve", policies: "Policy" };
@@ -93,14 +93,17 @@ export class LeasesSetupService {
     return this.tx.run(async (tx) => {
       const e = await entityOf(tx, t, true);
       const [has] = await tenantScoped(tx, leases, t).select().limit(1);
-      const vals = { name, country: b.country ?? "", bookName: book, currency, fyStartMonth: fy };
+      const framework = b.framework ?? (e?.framework === "SMES" ? "SMES" : "IFRS16");
+      const vals = { name, country: b.country ?? "", bookName: book, currency, fyStartMonth: fy, framework, standardVersion: FRAMEWORKS[framework] };
       if (!e) await tenantScoped(tx, leaseEntities, t).insert({ id: newId(), ...vals });
       else {
         if (has && (e.currency !== currency || e.fyStartMonth !== fy)) throw leaseInvalid("Currency and financial year are locked once leases exist.");
         await tenantScoped(tx, leaseEntities, t).update({ ...vals, updatedAt: new Date() }, eq(leaseEntities.id, e.id));
       }
-      await audit(tx, this.audit, "setup.entity", "leases.entity", e?.id ?? null, vals);
-      return { ok: true as const };
+      await audit(tx, this.audit, "setup.entity", "leases.entity", e?.id ?? null, vals, e && e.framework !== framework ? `Framework changed from ${e.framework} to ${framework}` : undefined);
+      // A different framework changes how every lease is booked (IFRS 16 or Section 20): recompute them all.
+      const recalculated = e && e.framework !== framework ? await recalcBooks(tx, this.outbox, t, u.id) : 0;
+      return { ok: true as const, recalculated };
     });
   }
 

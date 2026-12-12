@@ -103,7 +103,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
         if lz["exempt"]:
             for m, amt in lz["expense"].items():
                 if start <= m <= end:
-                    pl["short_term" if lz["exempt"] == "short_term" else "low_value"] += amt
+                    pl[lz["exempt"]] += amt  # short_term | low_value (IFRS 16 exemptions) | operating (IFRS for SMEs)
             pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
             continue
         rows = lz["rows"]
@@ -125,6 +125,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
                 liab[k] += _d(r.get(k))
             liab["modifications"] += _d(r.get("remeasurement")) - _d(r.get("derecognised"))
             pl["gainLoss"] += _d(r.get("gainLoss"))
+            pl["contingent"] += _d(r.get("contingentRent"))
             if _d(r.get("additions")) and lz["rate"] is not None:
                 rates.append((lz["rate"], _d(r.get("additions"))))
     total_add = sum((a for _, a in rates), D0)
@@ -296,7 +297,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
             "note": "" if where in have else ("Add from your own records" if where == "" else "Komputy doesn't cover this item yet"),
         })
     return {
-        "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency,
+        "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency, "framework": "IFRS",
         "leases": len(cap), "exemptLeases": n_short + n_low, "warnings": warnings, "notes": notes, "checklist": checklist,
     }
 
@@ -328,7 +329,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             continue
         first, last = vs[0], vs[-1]
         a = first.assessment or {}
-        exempt = a.get("exemption") if a.get("exemption") not in (None, "none") else None
+        treatment = getattr(b, "treatment", None) or ("expensed" if b.exempt else "capitalised")
+        exempt = ("operating" if treatment.startswith("operating") else a.get("exemption") or "short_term") if b.exempt else None
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
         if exempt:
             for j in b.journals or []:
@@ -344,9 +346,123 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             "exempt": exempt, "rows": sorted(b.rows or [], key=lambda r: r["month"]), "expense": dict(expense), "paid": dict(paid),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
+            "classification": getattr(b, "classification", None),
         })
+    from komputy_workers.leases.sme import SMES, framework_of
+
+    if await framework_of(conn, tenant_id) == SMES:
+        items = (await params(conn, "sme_disclosures", month_end(key))).get("items") or list(SME_ITEMS)
+        return build_smes(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", items, entity.name if entity else "")
     items = (await params(conn, "disclosures", month_end(key))).get("items") or list(ITEMS)
     return build(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", pol or {}, items, entity.name if entity else "")
+
+
+SME_ITEMS: dict[str, tuple[str, str, str]] = {
+    "sme_finance_carrying_by_class": ("Finance leases: carrying amount by class of asset", "20.13(a)", "finance"),
+    "sme_finance_minimum_payments": ("Finance leases: future minimum lease payments", "20.13(b)", "finance_payments"),
+    "sme_operating_minimum_payments": ("Operating leases: future minimum lease payments", "20.16(a)", "operating"),
+    "sme_operating_expense": ("Operating lease payments recognised as an expense", "20.16(b)", "pl"),
+    "sme_description": ("General description of significant leasing arrangements", "20.13(c), 20.16(c)", "description"),
+}
+SME_BANDS = [("Not later than one year", 12), ("Later than one year and not later than five years", 60), ("Later than five years", 10**6)]
+
+
+def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items: list[str], entity: str = "") -> dict[str, Any]:
+    """IFRS for SMEs Section 20 lessee notes (20.13 finance leases, 20.16 operating leases) with comparatives."""
+    cur_from = fy_first(key, fy_start)
+    prior_key, prior_from = add_months(key, -12), add_months(cur_from, -12)
+    now, before = _window(leases, cur_from, key), _window(leases, prior_from, prior_key)
+    end_date, prior_end = month_end(key), month_end(prior_key)
+    cols = [f"Year to {end_date}", f"Year to {prior_end}"]
+    who = entity or "The company"
+    fin = [lz for lz in leases if not lz["exempt"]]
+    ops = [lz for lz in leases if lz["exempt"]]
+    warnings: list[str] = []
+    other_ccy = sorted({lz["currency"] for lz in leases if lz["currency"] and lz["currency"] != currency})
+    if other_ccy:
+        warnings.append(f"Some leases are in {', '.join(other_ccy)}, not {currency}. Komputy adds them without translating them: translate them before you use these notes.")
+    if months_apart(cur_from, key) < 11:
+        warnings.append(f"{key} isn't the last month of the financial year: the notes cover {cur_from} to {key}, with the same months a year earlier as comparative.")
+    suggested = [lz for lz in leases if (lz.get("classification") or {}).get("decided") is False]
+    if suggested:
+        warnings.append(f"{len(suggested)} lease{'s are' if len(suggested) != 1 else ' is'} classified on Komputy's suggestion and not yet confirmed by a reviewer. Confirm each on its lease page.")
+
+    classes = sorted(set(now["rou"]) | set(before["rou"]), key=lambda c: -now["rou"].get(c, {}).get("closing", D0))
+    carrying = {"columns": ["", f"At {end_date}", f"At {prior_end}"], "rows": [
+        *[_row(label(c), now["rou"].get(c, {}).get("closing", D0), before["rou"].get(c, {}).get("closing", D0)) for c in classes],
+        _row("Total", sum((now["rou"].get(c, {}).get("closing", D0) for c in classes), D0), sum((before["rou"].get(c, {}).get("closing", D0) for c in classes), D0), kind="total"),
+    ]}
+    liab = {"columns": ["", f"At {end_date}", f"At {prior_end}"], "rows": [
+        _row("Finance lease obligations", now["liab"]["closing"], before["liab"]["closing"], kind="total"),
+        _row("Due within one year (current)", now["liab"]["current"], before["liab"]["current"]),
+        _row("Due after one year (non-current)", now["liab"]["closing"] - now["liab"]["current"], before["liab"]["closing"] - before["liab"]["current"]),
+    ]}
+
+    def bands(group: list[dict], use_paid: bool) -> dict[str, Decimal]:
+        out = {b: D0 for b, _ in SME_BANDS}
+        for lz in group:
+            flows = lz.get("paid", {}).items() if use_paid else ((r["month"], _d(r.get("payments"))) for r in lz["rows"])
+            for m, amt in flows:
+                if m > key:
+                    out[next(b for b, lim in SME_BANDS if months_apart(key, m) <= lim)] += amt
+        return out
+    fb, ob = bands(fin, False), bands(ops, True)
+    f_total = sum(fb.values(), D0)
+    fin_pay = {"columns": ["", f"At {end_date}"], "rows": [
+        *[_row(b, v) for b, v in fb.items()], _row("Total future minimum lease payments", f_total, kind="total"),
+        _row("Less: future finance charges", now["liab"]["closing"] - f_total), _row("Finance lease obligations", now["liab"]["closing"], kind="total"),
+    ]}
+    op_pay = {"columns": ["", f"At {end_date}"], "rows": [*[_row(b, v) for b, v in ob.items()], _row("Total", sum(ob.values(), D0), kind="total")]}
+    dep = lambda w: sum((x.get("depreciation", D0) for x in w["rou"].values()), D0)  # noqa: E731
+    pl = {"columns": ["", *cols], "rows": [
+        _row("Operating lease payments recognised as an expense", now["pl"]["operating"], before["pl"]["operating"]),
+        _row("Depreciation of assets held under finance leases", dep(now), dep(before)),
+        _row("Finance charges on finance leases", now["liab"]["interest"], before["liab"]["interest"]),
+        _row("Contingent rents recognised as an expense", now["pl"]["contingent"], before["pl"]["contingent"]),
+    ]}
+
+    as_paid = [lz for lz in ops if lz.get("classification", {}) and (lz.get("classification") or {}).get("inflationLinked")]
+    policy = [
+        f"{who} applies Section 20 of the IFRS for SMEs Accounting Standard. A lease is a finance lease when it transfers substantially all the risks and rewards incidental to ownership; all other leases are operating leases. "
+        "Classification is made at the inception of the lease, on the substance of the arrangement.",
+        "Finance leases are recognised at commencement as an asset and a liability at the lower of the fair value of the asset and the present value of the minimum lease payments, "
+        "discounted at the interest rate implicit in the lease or, where that cannot be determined, the incremental borrowing rate. Payments are split between the finance charge and repayment of the liability. "
+        "Contingent rents, including increases linked to a price index, are expensed when incurred. Assets are depreciated over the shorter of the lease term and their useful lives, unless ownership is reasonably certain to pass.",
+        "Operating lease payments are recognised as an expense on a straight-line basis over the lease term"
+        + (", except where the payments are structured to increase in line with expected general inflation, when the expense is the payment due" if as_paid else "")
+        + ".",
+    ]
+    cls_counts = defaultdict(int)
+    for lz in leases:
+        cls_counts[label(lz["assetClass"]).lower()] += 1
+    desc = [
+        f"{who} holds {len(fin)} finance lease{'s' if len(fin) != 1 else ''} and {len(ops)} operating lease{'s' if len(ops) != 1 else ''}"
+        + (f", covering {', '.join(f'{n} {c}' for c, n in sorted(cls_counts.items()))}" if cls_counts else "") + ".",
+    ]
+    if any(lz["indexLinked"] for lz in leases):
+        desc.append(f"Payments on {sum(1 for lz in leases if lz['indexLinked'])} lease(s) are linked to a price index; on finance leases the increases are contingent rent.")
+    opts = [lz for lz in leases if any(o.get("kind") != "purchase" for o in lz["options"])]
+    if opts:
+        desc.append(f"{len(opts)} lease(s) include renewal or termination options.")
+    notes = [
+        {"id": "policy", "title": "Leases: accounting policy", "refs": "IFRS for SMEs 20.4-20.15", "text": policy, "tables": []},
+        {"id": "finance", "title": "Assets held under finance leases", "refs": "IFRS for SMEs 20.13(a)", "text": [], "tables": [carrying, liab]},
+        {"id": "finance_payments", "title": "Finance leases: future minimum lease payments", "refs": "IFRS for SMEs 20.13(b)", "text": [], "tables": [fin_pay]},
+        {"id": "operating", "title": "Operating leases: future minimum lease payments", "refs": "IFRS for SMEs 20.16(a)",
+         "text": [f"Payments due under non-cancellable operating leases at {end_date}."], "tables": [op_pay]},
+        {"id": "pl", "title": "Lease amounts in profit or loss", "refs": "IFRS for SMEs 20.11, 20.16(b)", "text": [], "tables": [pl]},
+        {"id": "description", "title": "Significant leasing arrangements", "refs": "IFRS for SMEs 20.13(c), 20.16(c)", "text": desc, "tables": []},
+    ]
+    have = {n["id"] for n in notes}
+    checklist = []
+    for it in items:
+        lbl, ref, where = SME_ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
+        checklist.append({"item": it, "label": lbl, "refs": f"IFRS for SMEs {ref}" if ref else "", "status": "included" if where in have else "manual",
+                          "note": "" if where in have else "Komputy doesn't cover this item yet"})
+    return {
+        "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency, "framework": "IFRS for SMEs",
+        "leases": len(fin), "exemptLeases": len(ops), "warnings": warnings, "notes": notes, "checklist": checklist,
+    }
 
 
 def workbook(pack: dict[str, Any]) -> bytes:
@@ -369,7 +485,7 @@ def workbook(pack: dict[str, Any]) -> bytes:
     r = 0
     ws.write(r, 0, f"Leases: notes to the financial statements, {pack['periodEnd']}", h1)
     r += 1
-    ws.write(r, 0, f"Amounts in {pack['currency']}. Prepared by Komputy from the approved lease schedules.", ref)
+    ws.write(r, 0, f"Amounts in {pack['currency']}. Prepared by Komputy from the approved lease schedules under {'IFRS for SMEs Section 20' if pack.get('framework') == 'IFRS for SMEs' else 'IFRS 16'}.", ref)
     r += 2
     for w in pack["warnings"]:
         ws.merge_range(r, 0, r, 6, f"Check: {w}", wrap)

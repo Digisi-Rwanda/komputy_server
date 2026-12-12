@@ -92,6 +92,13 @@
       "when": 1796911080143,
       "tag": "0012_ifrs_rulebook",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797071051643,
+      "tag": "0013_sme_section20",
+      "breakpoints": true
     }
   ]
 }

@@ -4,6 +4,23 @@ import { decimal, dto } from "@/core/http/dto";
 
 const obj = z.record(z.string(), z.unknown());
 const rev = z.coerce.number().int();
+/** IFRS for SMEs Section 20: the applied class (engine), the reviewer's decision and the facts behind it. */
+export const ClassificationOut = z.object({
+  framework: z.string(), treatment: z.string().nullable(),
+  applied: z.object({ class: z.string(), suggested: z.string(), decided: z.boolean(), reasons: z.array(z.string()), inflationLinked: z.boolean() }).nullable(),
+  decision: z.enum(["finance", "operating"]).nullable(), rationale: z.string(),
+  facts: z.object({ transfersOwnership: z.boolean().optional(), specialised: z.boolean().optional(), economicLifeYears: z.number().nullable().optional(), fairValue: z.string().nullable().optional(), inflationLinked: z.boolean().optional() }),
+  decidedBy: z.string().nullable(), decidedAt: z.string().nullable(),
+});
+export const ClassifyIn = z.object({
+  decision: z.enum(["finance", "operating"]).nullable(),
+  rationale: z.string().max(2000).default(""),
+  facts: z.object({
+    transfersOwnership: z.boolean().optional(), specialised: z.boolean().optional(), inflationLinked: z.boolean().optional(),
+    economicLifeYears: z.number().positive().max(200).nullable().optional(), fairValue: z.string().regex(/^\d+(\.\d+)?$/).nullable().optional(),
+  }),
+});
+export class ClassifyDto extends dto(ClassifyIn) {}
 export const ListQuery = z.object({
   view: z.enum(["all", "active", "drafts", "submitted", "expiring"]).default("all"),
   q: z.string().max(200).optional(), assetClass: z.string().max(32).optional(), status: z.string().max(16).optional(), savedViewId: z.string().max(26).optional(),
