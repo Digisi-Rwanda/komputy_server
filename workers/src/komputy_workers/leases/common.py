@@ -268,8 +268,8 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         e["endDate"] = "End date is required."
     if is_iso_date(cd) and is_iso_date(ed) and ed <= cd:  # pyright: ignore[reportOptionalOperand]
         e["endDate"] = "End date must be after commencement."
-    if ent and lease.currency != ent.currency:
-        e["currency"] = f"Foreign currency leases aren't supported yet. Use {ent.currency}."
+    if not (lease.currency or "").strip() or len(lease.currency) != 3:
+        e["currency"] = "Pick the currency the rent is paid in."
     r = t.get("paymentRule")
     if (not r or not r.get("amount")) and not t.get("manualLines"):
         e["amount"] = "Add the payment amount or at least one payment line."
@@ -292,6 +292,8 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         e.update(slb.errors(t))
         if exempt:
             e["slb"] = "A sale and leaseback can't use the short-term or low-value exemption: answer No to that question."
+        if ent and lease.currency != ent.currency:
+            e["slb"] = f"A sale and leaseback in {lease.currency} isn't built yet: the asset's carrying amount is in {ent.currency}. Record this one outside Komputy for now."
         from komputy_workers.leases.sme import SMES, framework_of
 
         if await framework_of(conn, lease.tenant_id) == SMES:

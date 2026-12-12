@@ -9,6 +9,7 @@ import {
   legacyRole,
   monthEnd,
   monthsBetween,
+  monthKeys,
   nextMonthKey,
   registerStatus,
   termYears,
@@ -117,4 +118,9 @@ describe("runDecision (Run month-end)", () => {
     expect(runDecision("approve", "todo", ok)).toBe("approval");
     expect(runDecision("post", "todo", ok)).toBe("post");
   });
+});
+
+test("monthKeys lists every month for the exchange rate check, across a year end", () => {
+  expect(monthKeys("2026-11", "2027-02")).toEqual(["2026-11", "2026-12", "2027-01", "2027-02"]);
+  expect(monthKeys("2027-03", "2027-02")).toEqual([]);
 });

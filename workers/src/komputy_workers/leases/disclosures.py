@@ -129,6 +129,8 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             pl["gainLoss"] += _d(r.get("gainLoss"))
             pl["slbGain"] += _d(r.get("slbGain"))
             pl["slbInterest"] += _d(r.get("slbInterest"))
+            pl["fx"] += _d(r.get("fxLoss"))
+            liab["fx"] += _d(r.get("fxDiff"))
             pl["contingent"] += _d(r.get("contingentRent"))
             if _d(r.get("additions")) and lz["rate"] is not None:
                 rates.append((lz["rate"], _d(r.get("additions"))))
@@ -160,7 +162,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     other_ccy = sorted({lz["currency"] for lz in leases if lz["currency"] and lz["currency"] != currency})
     if other_ccy:
         n = sum(1 for lz in leases if lz["currency"] in other_ccy)
-        warnings.append(f"{n} lease{'s are' if n != 1 else ' is'} in {', '.join(other_ccy)}, not {currency}. Komputy adds them without translating them: translate them before you use these notes.")
+        warnings.append(f"{n} lease{'s are' if n != 1 else ' is'} in {', '.join(other_ccy)}, not {currency}, and some exchange rates up to {key} are missing, so Komputy adds them without translating them. Add the rates in Settings under exchange rates.")
     if months_apart(cur_from, key) < 11:
         warnings.append(f"{key} isn't the last month of the financial year: the notes cover {cur_from} to {key}, with the same months a year earlier as comparative.")
 
@@ -182,11 +184,14 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         })
 
     # Lease liabilities (IAS 7.44A-E, IAS 1 current split).
+    has_fx = bool(now["liab"]["fx"] or before["liab"]["fx"])
+
     def liab_rows(w: dict) -> list[dict]:
         L = w["liab"]
         return [
             _row("Opening", L["opening"], kind="total"), _row("New leases", L["additions"]), _row("Interest", L["interest"]),
             _row("Lease payments", -L["payments"]), _row("Modifications and remeasurements", L["modifications"]),
+            *([_row("Exchange differences", L["fx"])] if has_fx else []),
             _row("Closing", L["closing"], kind="total"), _row("Due within 12 months (current)", L["current"]),
             _row("Due after 12 months (non-current)", L["closing"] - L["current"]),
         ]
@@ -205,6 +210,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         _row("Low-value lease expense", now["pl"]["low_value"], before["pl"]["low_value"]),
         _row("(Gain) or loss on modifications and early ends", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"]),
         *slb_pl(now, before),
+        *([_row("Exchange differences on lease balances", now["pl"]["fx"], before["pl"]["fx"])] if now["pl"]["fx"] or before["pl"]["fx"] else []),
         _row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED),
         _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
     ]
@@ -280,6 +286,13 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     if not judgements:
         judgements.append("No extension options, index-linked payments or signed leases not yet started affect future cash outflows beyond the liability.")
 
+    translated = sorted({lz["fxFrom"] for lz in leases if lz.get("fxFrom")})
+    if translated:
+        policy.append(
+            f"Leases in {', '.join(translated)} are measured in that currency and translated into {currency} (IAS 21): payments, interest and new leases at the "
+            "average rate for the month, the right-of-use asset at the rate when it was recognised, and the lease liability at the closing rate, "
+            "with exchange differences in profit or loss" + (f" in the {ifrs18.CATEGORY[x18['categories'].get('fx', 'financing')].lower()}." if applies18 and x18 else ".")
+        )
     if applies18 and x18 and x18["early"]:
         policy.append(f"{who} applies IFRS 18 Presentation and Disclosure in Financial Statements from the year beginning {x18['from']}, earlier than required.")
     elif x18 and not applies18:
@@ -369,6 +382,12 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     for v in (await conn.execute(select(vt).where(vt.c.tenant_id == tenant_id, vt.c.status == "approved").order_by(vt.c.n))).all():
         versions[v.lease_id].append(v)
     indexed_versions = set((await conn.execute(select(pt.c.version_id).where(pt.c.tenant_id == tenant_id, pt.c.kind == "index_linked"))).scalars())
+    from komputy_workers.leases import fx
+    from komputy_workers.leases.common import in_force, setup_versions
+
+    functional = entity.currency if entity else ""
+    fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
+    rates = fx.rates_of(fxv.data if fxv else None)
     out = []
     for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
         vs, b = versions.get(lz.id), books.get(lz.id)
@@ -388,9 +407,20 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             for f in build_cash_flows(last.terms or {}):
                 paid[f.date[:7]] += f.amount
         rate = (last.rate or {}).get("value") if last.rate else None
+        rows, currency, fx_from = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None
+        if functional and lz.currency != functional and lz.currency in rates and key in rates[lz.currency]:
+            r_ = rates[lz.currency]
+            try:
+                if exempt:
+                    expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
+                else:
+                    rows = fx.rows_from(fx.translate(b.journals or [], r_, key, lz.currency), rows, key, r_[key][0])
+                currency, fx_from = functional, lz.currency
+            except fx.MissingRate:
+                pass  # stays in its own currency; build() warns that it isn't translated
         out.append({
-            "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": lz.currency,
-            "exempt": exempt, "rows": sorted(b.rows or [], key=lambda r: r["month"]), "expense": dict(expense), "paid": dict(paid),
+            "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
+            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"),
@@ -568,12 +598,14 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
     dep = (sum(dn.values(), D0), sum(db.values(), D0))
     st, lv, gl = (now["pl"]["short_term"], before["pl"]["short_term"]), (now["pl"]["low_value"], before["pl"]["low_value"]), (-now["pl"]["gainLoss"], -before["pl"]["gainLoss"])
     intr = (now["liab"]["interest"], before["liab"]["interest"])
+    fxd = (now["pl"].get("fx", D0), before["pl"].get("fx", D0))
     lines: list[tuple[str, list[dict], tuple[Decimal, Decimal] | None]] = [
         ("depreciation", [*[_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes], _row("Depreciation of right-of-use assets", *dep)], dep),
         ("short_term", [_row("Short-term lease expense", *st)], st),
         ("low_value", [_row("Low-value lease expense", *lv)], lv),
         ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),
         *[(k, [r], (_d(r["values"][0]), _d(r["values"][1]))) for k, r in zip(("gainLoss", "interest"), slb_pl(now, before, both=True), strict=True) if r is not None],
+        *([("fx", [_row("Exchange differences on lease balances", *fxd)], fxd)] if any(fxd) else []),
         ("variable", [_row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED)], None),
         ("interest", [_row("Interest on lease liabilities", *intr)], intr),
     ]

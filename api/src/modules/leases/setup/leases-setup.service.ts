@@ -12,7 +12,7 @@ import { ASSET_CLASSES, decStr, isDecimal, isIsoDate, isMonthKey, legacyRole, SE
 import { audit, entityOf, FRAMEWORKS, ifrs18Required, recalcBooks, iso, leaseConflict, leaseForbidden, leaseInvalid, leaseNotFound, members, need, notify, serSetup, setupStatus, setupVersions, tid } from "../common";
 import type { EntityDto, SetupDto } from "./leases-setup.dto";
 
-const LABEL: Record<string, string> = { gl: "GL mapping", curves: "Discount rate curve", policies: "Policy" };
+const LABEL: Record<string, string> = { gl: "GL mapping", curves: "Discount rate curve", policies: "Policy", fx: "Exchange rates" };
 const rateOk = (r: unknown) => isDecimal(r) && Number(r) > 0 && Number(r) <= 0.4; // bounds check only, value stays a string
 
 /** Port of service.py _validate_setup: normalised data, decimals kept as strings. */
@@ -44,6 +44,22 @@ function validateSetup(kind: string, data: Record<string, any>) {
       points: pts.map((p) => ({ currency: String(p.currency), termYears: Number(p.termYears), rate: decStr(p.rate) }))
         .sort((a, b) => a.currency.localeCompare(b.currency) || a.termYears - b.termYears),
     };
+  }
+  if (kind === "fx") {
+    // IAS 21: functional currency units per one unit of the lease currency; closing for balances, average for the month's transactions.
+    if (!String(data.source ?? "").trim()) throw leaseInvalid("Say where the rates come from (for example the central bank).", "source");
+    const seen = new Set<string>();
+    const rates = (data.rates ?? []).map((r: any) => {
+      const currency = String(r.currency ?? "").trim().toUpperCase(), month = String(r.month ?? "");
+      if (!/^[A-Z]{3}$/.test(currency)) throw leaseInvalid(`“${r.currency}” isn't a currency code.`);
+      if (!isMonthKey(month)) throw leaseInvalid(`“${r.month}” isn't a month (YYYY-MM).`);
+      for (const k of ["closing", "average"]) if (!isDecimal(r[k]) || Number(r[k]) <= 0) throw leaseInvalid(`${currency} ${month}: the ${k} rate must be a number above zero.`);
+      if (seen.has(`${currency}|${month}`)) throw leaseInvalid(`${currency} ${month} appears twice.`);
+      seen.add(`${currency}|${month}`);
+      return { currency, month, closing: decStr(r.closing), average: decStr(r.average) };
+    });
+    if (!rates.length) throw leaseInvalid("Add at least one rate.");
+    return { source: String(data.source).trim(), rates: rates.sort((a: any, b: any) => a.currency.localeCompare(b.currency) || a.month.localeCompare(b.month)) };
   }
   if (kind === "gl") return { accounts: Object.fromEntries(Object.entries(data.accounts ?? {}).map(([k, v]) => [k, String(v).trim()])) };
   throw leaseNotFound();
@@ -78,6 +94,7 @@ export class LeasesSetupService {
         policies: sv.filter((v) => v.kind === "policies").map(serSetup),
         curves: sv.filter((v) => v.kind === "curves").map(serSetup),
         gl: sv.filter((v) => v.kind === "gl").map(serSetup),
+        fx: sv.filter((v) => v.kind === "fx").map(serSetup),
         members: ms, meId: u.id, role: legacyRole(principalOf(u)),
       };
     });

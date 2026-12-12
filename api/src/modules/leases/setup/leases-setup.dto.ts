@@ -21,7 +21,7 @@ export const SetupOut = z.object({
     ifrs18From: z.string().nullable(), ifrs18Required: z.string(), interestPaidActivity: z.enum(["financing", "operating"]) }).nullable(),
   book: z.object({ id: z.string(), entityId: z.string(), name: z.string(), framework: z.string(), standardVersion: z.string() }).nullable(),
   periods: z.array(z.object({ key: z.string(), status: z.string(), lockedBy: z.string().nullable(), lockedAt: z.string().nullable(), reopenLog: z.unknown() })),
-  policies: z.array(Setup), curves: z.array(Setup), gl: z.array(Setup),
+  policies: z.array(Setup), curves: z.array(Setup), gl: z.array(Setup), fx: z.array(Setup),
   members: z.array(Member), meId: z.string(), role: z.string(),
 });
 export const VersionOut = z.object({ version: z.number() });

@@ -30,7 +30,7 @@ export const ListQuery = z.object({
 export class ListQueryDto extends dto(ListQuery) {}
 export class ViewDto extends dto(z.object({ name: z.string().max(120), query: z.string().max(2000).default(""), shared: z.boolean().default(false) })) {}
 export class CounterpartyDto extends dto(z.object({ name: z.string().max(200), vendorRef: z.string().max(100).optional() })) {}
-export class CreateDto extends dto(z.object({ name: z.string().max(200).default(""), assetClass: z.string().max(16).default("property"), counterpartyId: z.string().max(26).default(""), location: z.string().max(200).default("") })) {}
+export class CreateDto extends dto(z.object({ name: z.string().max(200).default(""), assetClass: z.string().max(16).default("property"), counterpartyId: z.string().max(26).default(""), location: z.string().max(200).default(""), currency: z.string().max(3).default("") })) {}
 export class PatchDto extends dto(z.object({ rev, lease: obj.optional(), version: obj.optional() })) {}
 export class BulkSubmitDto extends dto(z.object({ items: z.array(z.object({ id: z.string().max(26), rev })).min(1).max(200), approverId: z.string().max(26), note: z.string().max(2000).default("") })) {}
 export class RevDto extends dto(z.object({ rev })) {}

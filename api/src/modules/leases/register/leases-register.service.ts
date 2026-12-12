@@ -89,6 +89,7 @@ const DOC_TYPES = new Set([
 ]);
 const LEASE_FIELDS = [
   "name",
+  "currency",
   "assetClass",
   "counterpartyId",
   "location",
@@ -156,7 +157,13 @@ export const blankAssessment = () => ({
   termRationale: "",
 });
 
+const currencyOf = (v: unknown) => {
+  const c = String(v ?? "").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(c)) throw leaseInvalid("Pick a 3 letter currency code, like USD.", "currency");
+  return c;
+};
 const coerce = (k: string, v: unknown): unknown => {
+  if (k === "currency") return currencyOf(v);
   if (k === "signatureDate" || k === "contractEndDate") {
     if (!v) return null;
     if (!isIsoDate(v)) throw leaseInvalid(`“${v}” isn't a valid date.`);
@@ -441,7 +448,7 @@ export class LeasesRegisterService {
         counterpartyId: b.counterpartyId,
         entityId: e.id,
         location: b.location,
-        currency: e.currency,
+        currency: b.currency ? currencyOf(b.currency) : e.currency,
         ownerId: u.id,
         costCentre: "",
         wizardStep: 0,
@@ -566,6 +573,8 @@ export class LeasesRegisterService {
         );
       if (v.createdBy !== u.id && !adminOf(u))
         throw leaseForbidden("Only the preparer can edit this draft.");
+      if (b.lease && "currency" in b.lease && v.event !== "initial" && String(b.lease.currency ?? "").toUpperCase() !== lease.currency)
+        throw leaseInvalid("The currency is fixed once a lease is approved.", "currency");
       const rev = await touch(tx, t, lease, b.rev);
       const lp: Record<string, unknown> = {};
       for (const [k, val] of Object.entries(b.lease ?? {}))

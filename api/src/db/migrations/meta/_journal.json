@@ -113,6 +113,13 @@
       "when": 1797077851949,
       "tag": "0015_sale_leaseback",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797105285953,
+      "tag": "0016_foreign_currency",
+      "breakpoints": true
     }
   ]
 }

@@ -28,7 +28,7 @@ export const PortfolioOut = z.object({
     /** [leaseId, code, name, counterparty, end, liability] */
     expiries: z.array(z.tuple([z.string(), z.string(), z.string(), z.string(), z.string(), decimal])),
     maturity: z.array(z.tuple([z.string(), decimal])), rouByClass: z.array(z.tuple([z.string(), decimal, decimal])),
-    depreciationYtd: decimal, interestYtd: decimal, paymentsYtd: decimal, fyFrom: z.string(),
+    depreciationYtd: decimal, interestYtd: decimal, paymentsYtd: decimal, fyFrom: z.string(), untranslated: z.array(z.string()).default([]),
   }),
 });
 export const KindsOut = z.array(z.object({ kind: z.enum(REPORT_KINDS), label: z.string(), description: z.string() }));
@@ -44,6 +44,8 @@ export const DashboardOut = z.object({
   rundown: z.array(z.object({ month: z.string(), liability: decimal, rou: decimal })),
   /** Next month's scheduled payments (schedules are monthly): total, leases paying, earliest due date (ISO). */
   next30: z.object({ amount: decimal, count: z.number().int(), due: z.string().nullable() }),
+  /** Lease currencies left out of the totals until their exchange rates are in Settings (IAS 21). */
+  untranslated: z.array(z.string()).default([]),
   expiring: z.array(z.object({ id: z.string(), code: z.string(), name: z.string(), counterparty: z.string(), end: z.string(), liability: decimal })),
   period: z.object({ key: z.string(), status: z.string(), started: z.boolean(), steps: z.array(Step) }).nullable(),
   inbox: z.object({ waiting: z.number().int(), submitted: z.number().int() }),

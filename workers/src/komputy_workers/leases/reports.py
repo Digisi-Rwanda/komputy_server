@@ -61,6 +61,13 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
     entity = (await conn.execute(select(et).where(et.c.tenant_id == tenant_id))).first()
 
     key = period or date.today().strftime("%Y-%m")
+    from komputy_workers.leases import fx
+    from komputy_workers.leases.common import in_force, setup_versions
+
+    functional = entity.currency if entity else ""
+    fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
+    rates = fx.rates_of(fxv.data if fxv else None)
+    untranslated: set[str] = set()
     fy_start = int(entity.fy_start_month or 1) if entity else 1
     fy_first = f"{int(key[:4]) - (1 if int(key[5:7]) < fy_start else 0):04d}-{fy_start:02d}"
     next12 = _add_months(key, 12)
@@ -78,7 +85,15 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
         src = approved[-1] if approved else latest
         terms = src.terms if src else {}
         b = books.get(lz.id)
-        rows = {r["month"]: r for r in (b.rows if b else [])}
+        src_rows = b.rows if b else []
+        if b and functional and lz.currency != functional and src_rows:  # IAS 21: shown in the functional currency
+            t_rows = fx.functional_rows(b.journals or [], src_rows, rates.get(lz.currency, {}), key, lz.currency)
+            if t_rows is None:
+                untranslated.add(lz.currency)
+                src_rows = []
+            else:
+                src_rows = t_rows
+        rows = {r["month"]: r for r in src_rows}
         cur = rows.get(key)
         liab = _d(cur["liabClosing"]) if cur else D0
         rou = _d(cur["rouClosing"]) if cur else D0
@@ -92,7 +107,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
             rou_class[lz.asset_class][0] += rou
             for m, r in rows.items():
                 if fy_first <= m <= key:
-                    for c in ("additions", "interest", "payments", "remeasurement", "derecognised", "depreciation"):
+                    for c in ("additions", "interest", "payments", "remeasurement", "derecognised", "depreciation", "fxDiff"):
                         roll[c] += _d(r.get(c))
                     rou_class[lz.asset_class][1] += _d(r.get("depreciation"))
                     if m == fy_first:
@@ -148,6 +163,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
         - roll["payments"]
         + roll["remeasurement"]
         - roll["derecognised"]
+        + roll["fxDiff"]
     )
     return {
         "period": key,
@@ -170,6 +186,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
                 {"label": "Interest", "value": m2(roll["interest"])},
                 {"label": "Payments", "value": m2(-roll["payments"])},
                 {"label": "Modifications", "value": m2(roll["remeasurement"] - roll["derecognised"])},
+                *([{"label": "Exchange differences", "value": m2(roll["fxDiff"])}] if roll["fxDiff"] else []),
                 {"label": "Closing", "value": m2(closing), "kind": "total"},
             ],
             "expiries": [
@@ -181,6 +198,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
             "interestYtd": m2(roll["interest"]),
             "paymentsYtd": m2(roll["payments"]),
             "fyFrom": fy_first,
+            "untranslated": sorted(untranslated),  # lease currencies left out until their exchange rates are in Settings
         },
     }
 

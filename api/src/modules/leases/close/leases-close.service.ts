@@ -9,7 +9,7 @@ import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseVersions } from "@/db/schema";
-import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
+import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
 import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
 
 type CloseRow = typeof leaseCloseRuns.$inferSelect;
@@ -158,6 +158,19 @@ export class LeasesCloseService {
     } else if (sid === "rates") {
       if (!inForceOn(await setupVersions(tx, t, "policies"), end)) errors.push("No approved accounting policy is in force.");
       if (!inForceOn(await setupVersions(tx, t, "curves"), end)) errors.push("No approved discount rate curve is in force.");
+      // IAS 21: a lease in another currency is translated every month from its start, so every month needs its rates.
+      const ent = await entityOf(tx, t);
+      const foreign = ent ? await rows<{ currency: string; first: string }>(tx, sql`
+        select l.currency, min(j->>'month') as first from ${leaseBooks} b join ${leases} l on l.id = b.lease_id
+        cross join lateral jsonb_array_elements(b.journals) j where b.tenant_id = ${t} and l.currency <> ${ent.currency} group by l.currency`) : [];
+      if (foreign.length) {
+        const fx = inForceOn(await setupVersions(tx, t, "fx"), end);
+        const have = new Set(((fx?.data as { rates?: { currency: string; month: string }[] } | undefined)?.rates ?? []).map((r) => `${r.currency}|${r.month}`));
+        for (const f of foreign) {
+          const missing = monthKeys(f.first, c.period).filter((m) => !have.has(`${f.currency}|${m}`));
+          if (missing.length) errors.push(`No ${f.currency} exchange rate for ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? ` and ${missing.length - 3} more ${pl(missing.length - 3, "month", "months")}` : ""}. Add ${pl(missing.length, "it", "them")} in Settings under exchange rates.`);
+        }
+      }
     } else if (sid === "events") {
       const n = (await pendingVs()).filter((v) => v.event !== "initial" && v.effectiveDate && String(v.effectiveDate) <= end).length;
       if (n) warnings.push(`${n} ${pl(n, "change", "changes")} effective this period ${pl(n, "is", "are")} still pending and will post as catch ups next period.`);
@@ -185,10 +198,15 @@ export class LeasesCloseService {
   private async reconciliations(tx: Tx, t: string, c: CloseRow) {
     const end = monthEnd(c.period), bid = c.batchId ?? "";
     const [r] = await rows<{ lb: string; lg: string; ld: string; lok: boolean; rb: string; rg: string; rd: string; rok: boolean; dr: string; cr: string; bd: string; bok: boolean }>(tx, sql`
-      with books as (
+      with books0 as (
         select coalesce(sum((x.r->>'liabClosing')::numeric), 0) as lb, coalesce(sum((x.r->>'rouClosing')::numeric), 0) as rb
-        from ${leaseBooks} b cross join lateral (select e.r from jsonb_array_elements(b.rows) with ordinality e(r, i) where e.r->>'periodEnd' <= ${end} order by e.i desc limit 1) x
-        where b.tenant_id = ${t}),
+        from ${leaseBooks} b join ${leases} l on l.id = b.lease_id
+        cross join lateral (select e.r from jsonb_array_elements(b.rows) with ordinality e(r, i) where e.r->>'periodEnd' <= ${end} order by e.i desc limit 1) x
+        where b.tenant_id = ${t} and l.currency = (select currency from ${leaseEntities} where tenant_id = ${t} limit 1)),
+      fxb as (
+        select coalesce(sum((kv.v->>'liab')::numeric), 0) as fl, coalesce(sum((kv.v->>'rou')::numeric), 0) as fr
+        from ${leaseJournalBatches} jb cross join lateral jsonb_each(jb.fx_balances) kv(k, v) where jb.id = ${bid} and jb.tenant_id = ${t}),
+      books as (select lb + fl as lb, rb + fr as rb from books0, fxb),
       posted as (
         select coalesce(sum(amount) filter (where account = 'lease_liability'), 0) as pl, coalesce(sum(amount) filter (where account in ('rou_cost', 'rou_accdep')), 0) as pr
         from ${leasePostedBalances} where tenant_id = ${t}),

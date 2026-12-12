@@ -185,7 +185,6 @@ async def _parse(p: LeasesImportValidatePayload) -> dict:
 
 
 async def _validate_rows(conn: Any, b: Any, rows: list[Any], refs: dict[str, int]) -> None:
-    ent = await entity_of(conn, b.tenant_id)
     locked = await locked_keys(conn, b.tenant_id)
     lt, vt, rt = table("leases"), table("lease_versions"), table("lease_import_rows")
     leases = list((await conn.execute(select(lt).where(lt.c.tenant_id == b.tenant_id))).all())
@@ -209,8 +208,8 @@ async def _validate_rows(conn: Any, b: Any, rows: list[Any], refs: dict[str, int
         if cls and cls not in ("property", "vehicles", "equipment", "it", "land"):
             err("asset_class", f'Unknown asset class "{cls}". Use property, vehicles, equipment, it or land.')
         cur = v("currency").upper()
-        if cur and ent and cur != ent.currency:
-            err("currency", f"Only {ent.currency} leases are supported (got {cur}).")
+        if cur and not (len(cur) == 3 and cur.isalpha()):  # another currency is fine: it is translated at month-end (IAS 21)
+            err("currency", f'"{cur}" isn\'t a currency code. Use three letters, like USD.')
         cd, ed = v("commencement_date"), v("end_date")
         if cd and not is_iso_date(cd):
             err(
@@ -424,7 +423,7 @@ async def _commit_row(conn: Any, b: Any, r: Any, shape: Any = None) -> tuple[str
                 counterparty_id=cp_id,
                 entity_id=ent.id,
                 location=v("location"),
-                currency=v("currency").upper(),
+                currency=v("currency").upper() or ent.currency,
                 owner_id=b.created_by,
                 cost_centre=v("cost_centre"),
                 wizard_step=4,

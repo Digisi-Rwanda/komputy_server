@@ -18174,6 +18174,56 @@
                             "additionalProperties": {}
                           }
                         },
+                        "fx": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "number"
+                              },
+                              "effectiveFrom": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string"
+                              },
+                              "createdBy": {
+                                "type": "string"
+                              },
+                              "createdAt": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "approvedBy": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "approvedAt": {
+                                "nullable": true,
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "version",
+                              "effectiveFrom",
+                              "status",
+                              "reason",
+                              "createdBy",
+                              "createdAt",
+                              "approvedBy",
+                              "approvedAt"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
                         "members": {
                           "type": "array",
                           "items": {
@@ -18221,6 +18271,7 @@
                         "policies",
                         "curves",
                         "gl",
+                        "fx",
                         "members",
                         "meId",
                         "role"
@@ -29011,6 +29062,13 @@
                             },
                             "fyFrom": {
                               "type": "string"
+                            },
+                            "untranslated": {
+                              "default": [],
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
                             }
                           },
                           "required": [
@@ -29031,7 +29089,8 @@
                             "depreciationYtd",
                             "interestYtd",
                             "paymentsYtd",
-                            "fyFrom"
+                            "fyFrom",
+                            "untranslated"
                           ],
                           "additionalProperties": false
                         }
@@ -29617,6 +29676,13 @@
                           ],
                           "additionalProperties": false
                         },
+                        "untranslated": {
+                          "default": [],
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
                         "expiring": {
                           "type": "array",
                           "items": {
@@ -29732,6 +29798,7 @@
                         "totals",
                         "rundown",
                         "next30",
+                        "untranslated",
                         "expiring",
                         "period",
                         "inbox"

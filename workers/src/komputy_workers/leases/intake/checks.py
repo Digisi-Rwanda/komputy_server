@@ -160,7 +160,7 @@ def check(
     if cur:
         fields["currency"]["value"] = cur
         if currency and cur != currency:
-            issues.append({"field": "currency", "level": "error", "message": f"Only {currency} leases are supported (got {cur})."})
+            issues.append({"field": "currency", "level": "warning", "message": f"This lease is in {cur}, not {currency}. It is calculated in {cur} and translated at month-end with the exchange rates in Settings."})
         if text is not None:
             others = {c for c in re.findall(r"\b(USD|EUR|GBP|RWF|KES|UGX|TZS|ZAR|NGN|GHS|XOF|CHF|JPY|CAD|AUD)\b", text)} - {cur}
             if others:

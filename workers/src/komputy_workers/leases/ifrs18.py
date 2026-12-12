@@ -21,7 +21,7 @@ from typing import Any
 
 EFFECTIVE = "2027-01-01"
 DEFAULTS: dict[str, Any] = {
-    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing"},
+    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing", "fx": "financing"},
     "cashFlows": {"principal": "financing", "interest": "financing", "exempt": "operating"},
 }
 CATEGORY = {"operating": "Operating category", "investing": "Investing category", "financing": "Financing category"}

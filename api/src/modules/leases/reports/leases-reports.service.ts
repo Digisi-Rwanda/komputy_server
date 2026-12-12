@@ -14,7 +14,7 @@ import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { StorageService } from "@/core/storage/storage.service";
 import { entitlements, files, leaseCloseRuns, leasePeriods } from "@/db/schema";
-import { audit, iso, leaseInvalid, leaseNotFound, nameMap, rows, tid } from "../common";
+import { audit, entityOf, inForceOn, iso, leaseInvalid, leaseNotFound, nameMap, rows, setupVersions, tid } from "../common";
 import { LeasesPyJobs } from "../py-jobs";
 import type { REPORT_KINDS } from "./leases-reports.dto";
 
@@ -88,22 +88,43 @@ export class LeasesReportsService {
   /** N6: the overview in one call (portfolio read model + rundown, due payments, period, inbox, plan limit). */
   async dashboard(u: SessionUser) {
     const t = tid(u);
-    const pf = (await this.portfolio(u)) as unknown as { period: string; currency: string; overview: { liability: string; rou: string; active: number; expiries: [string, string, string, string, string, string][] } };
+    const pf = (await this.portfolio(u)) as unknown as { period: string; currency: string; overview: { liability: string; rou: string; active: number; untranslated?: string[]; expiries: [string, string, string, string, string, string][] } };
     const inbox = await this.inbox.get(u);
     return this.tx.run(async (tx) => {
       const start = pf.period, next = nextMonthKey(start);
       const approved = sql`exists (select 1 from lease_versions v where v.lease_id = b.lease_id and v.tenant_id = b.tenant_id and v.status = 'approved')`;
+      // IAS 21: a lease in another currency is shown at the latest approved closing rate; without one it is left out (and named).
+      const home = (await entityOf(tx, t))?.currency ?? pf.currency;
+      const fxData = inForceOn(await setupVersions(tx, t, "fx"), `${start}-28`)?.data as { rates?: { currency: string; month: string; closing: string }[] } | undefined;
+      const closing = new Map<string, number>();
+      for (const r of [...(fxData?.rates ?? [])].sort((a, b) => a.month.localeCompare(b.month))) if (r.month <= start) closing.set(r.currency, Number(r.closing));
+      const missing = new Set<string>(pf.overview.untranslated ?? []);
+      const rateOf = (c: string) => { if (c === home) return 1; const x = closing.get(c); if (x === undefined) missing.add(c); return x ?? 0; };
+      const fold = <T extends { currency: string }>(xs: T[], key: (x: T) => string, vals: (x: T) => number[]) => {
+        const out = new Map<string, number[]>();
+        for (const x of xs) { const k = key(x), r = rateOf(x.currency), v = vals(x), acc = out.get(k) ?? v.map(() => 0); out.set(k, acc.map((a, i) => a + v[i] * r)); }
+        return out;
+      };
       // i = -1 is the prior month (lastLiability / lastRou), then 36 months from the period.
-      const months = await rows<{ month: string; liability: string; rou: string }>(tx, sql`
-        with m as (select to_char(to_date(${start}, 'YYYY-MM') + make_interval(months => i), 'YYYY-MM') as k, i from generate_series(-1, 35) i),
-        agg as (select r->>'month' as k, sum((r->>'liabClosing')::numeric) as l, sum((r->>'rouClosing')::numeric) as o
-                from lease_books b, jsonb_array_elements(b.rows) r where b.tenant_id = ${t} and ${approved} and r->>'month' >= (select min(k) from m) group by 1)
-        select m.k as month, round(coalesce(agg.l, 0), 2)::text as liability, round(coalesce(agg.o, 0), 2)::text as rou
-        from m left join agg on agg.k = m.k order by m.i`);
-      const [due] = await rows<{ amount: string; count: number; due: string | null }>(tx, sql`
-        select round(coalesce(sum((r->>'payments')::numeric), 0), 2)::text as amount, count(*)::int as count, min(r->>'periodEnd') as due
-        from lease_books b, jsonb_array_elements(b.rows) r
-        where b.tenant_id = ${t} and ${approved} and r->>'month' = ${next} and coalesce((r->>'payments')::numeric, 0) > 0`);
+      const raw = await rows<{ month: string; currency: string; liability: string; rou: string }>(tx, sql`
+        with m as (select to_char(to_date(${start}, 'YYYY-MM') + make_interval(months => i), 'YYYY-MM') as k, i from generate_series(-1, 35) i)
+        select r->>'month' as month, l.currency, sum((r->>'liabClosing')::numeric)::text as liability, sum((r->>'rouClosing')::numeric)::text as rou
+        from lease_books b join leases l on l.id = b.lease_id, jsonb_array_elements(b.rows) r
+        where b.tenant_id = ${t} and ${approved} and r->>'month' >= (select min(k) from m) and r->>'month' <= (select max(k) from m) group by 1, 2`);
+      const byMonth = fold(raw, (x) => x.month, (x) => [Number(x.liability), Number(x.rou)]);
+      const months = Array.from({ length: 37 }, (_, i) => {
+        let k = start;
+        if (i === 0) { const [y, mo] = start.split("-").map(Number); k = mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`; }
+        else for (let j = 1; j < i; j++) k = nextMonthKey(k);
+        const v = byMonth.get(k) ?? [0, 0];
+        return { month: k, liability: v[0].toFixed(2), rou: v[1].toFixed(2) };
+      });
+      const dueRaw = await rows<{ currency: string; amount: string; count: number; due: string | null }>(tx, sql`
+        select l.currency, sum((r->>'payments')::numeric)::text as amount, count(*)::int as count, min(r->>'periodEnd') as due
+        from lease_books b join leases l on l.id = b.lease_id, jsonb_array_elements(b.rows) r
+        where b.tenant_id = ${t} and ${approved} and r->>'month' = ${next} and coalesce((r->>'payments')::numeric, 0) > 0 group by 1`);
+      const dueAmt = fold(dueRaw, () => "all", (x) => [Number(x.amount)]).get("all")?.[0] ?? 0;
+      const due = { amount: dueAmt.toFixed(2), count: dueRaw.reduce((a, x) => a + x.count, 0), due: dueRaw.map((x) => x.due).filter((x): x is string => !!x).sort()[0] ?? null };
       const [per] = await tenantScoped(tx, leasePeriods, t).select(ne(leasePeriods.status, "locked")).orderBy(asc(leasePeriods.key)).limit(1); // the period being closed
       const [c] = per ? await tenantScoped(tx, leaseCloseRuns, t).select(eq(leaseCloseRuns.period, per.key)) : [];
       const [ent] = await tx.select({ limits: entitlements.limits }).from(entitlements).where(and(eq(entitlements.tenantId, t), eq(entitlements.service, "leases")));
@@ -114,6 +135,7 @@ export class LeasesReportsService {
         rundown,
         // shortcut: "next 30 days" = next month's scheduled payments (schedules are monthly); due = earliest period end among them.
         next30: due,
+        untranslated: [...missing].sort(),
         expiring: o.expiries.map(([id, code, name, counterparty, end, liability]) => ({ id, code, name, counterparty, end, liability })),
         period: per ? { key: per.key, status: per.status, started: !!c, steps: (c?.steps as Step[] | undefined) ?? initialSteps() } : null,
         inbox: { waiting: inbox.waiting.length, submitted: inbox.submitted.length },

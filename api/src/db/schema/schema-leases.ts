@@ -295,6 +295,8 @@ export const leaseJournalBatches = pgTable(
     type: varchar("type", { length: 16 }).notNull(),
     status: varchar("status", { length: 16 }).notNull(),
     sourceChecksum: varchar("source_checksum", { length: 64 }).default("").notNull(),
+    /** Foreign currency leases at this period end, in the functional currency (IAS 21), for the reconciliation: {leaseId: {currency, liab, rou}}. */
+    fxBalances: jsonb("fx_balances").default({}).notNull(),
     idempotencyKey: text("idempotency_key").notNull().unique("lease_journal_batches_idempotency_key_key"),
     createdBy: varchar("created_by", { length: 26 }).notNull(),
     createdAt: createdAt(),

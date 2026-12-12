@@ -9,10 +9,11 @@ from typing import Any
 from sqlalchemy import select
 
 from komputy_workers.contracts import LeasesGenerateJournalsPayload
-from komputy_workers.leases.common import checksum, entity_of, invalid, new_id, now
+from komputy_workers.leases import fx
+from komputy_workers.leases.common import checksum, entity_of, in_force, invalid, new_id, now, setup_versions
 from komputy_workers.leases.domain.dates import month_end
 from komputy_workers.leases.domain.engine import build_cash_flows
-from komputy_workers.runtime.db import table, tenant_tx
+from komputy_workers.runtime.db import metadata, table, tenant_tx
 from komputy_workers.runtime.events import publish
 from komputy_workers.runtime.registry import JobContext, job
 
@@ -46,16 +47,38 @@ async def posted_of(conn: Any, tenant_id: str) -> dict[str, dict[str, Decimal]]:
     return out
 
 
-async def build_batch_lines(conn: Any, tenant_id: str, key: str) -> list[dict[str, Any]]:
-    """C:275-317."""
+async def fx_context(conn: Any, tenant_id: str, key: str) -> tuple[str, dict[str, str], dict[str, fx.Rates]]:
+    """The functional currency, each lease's currency, and the exchange rates in force at the period end."""
+    e = await entity_of(conn, tenant_id)
+    lt = table("leases")
+    cur = dict((await conn.execute(select(lt.c.id, lt.c.currency).where(lt.c.tenant_id == tenant_id))).all())
+    v = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
+    return (e.currency if e else ""), cur, fx.rates_of(v.data if v else None)
+
+
+async def build_batch_lines(conn: Any, tenant_id: str, key: str, fx_balances: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """C:275-317. A lease in another currency is translated first (IAS 21); its balances go to `fx_balances`."""
     posted = await posted_of(conn, tenant_id)
+    functional, currency_of, rates = await fx_context(conn, tenant_id, key)
     out: list[dict[str, Any]] = []
     for b in await books_of(conn, tenant_id):
         if not b.journals:
             continue
+        journals = b.journals
+        c = currency_of.get(b.lease_id)
+        if c and functional and c != functional:
+            try:
+                journals = fx.translate(b.journals, rates.get(c, {}), key, c)
+            except fx.MissingRate as e:
+                raise invalid(f"{e} Add it in Settings under exchange rates, then generate again.") from e
+            if fx_balances is not None:
+                bal = defaultdict(lambda: ZERO)
+                for j in journals:
+                    bal[j["account"]] += Decimal(j["debit"]) - Decimal(j["credit"])
+                fx_balances[b.lease_id] = {"currency": c, "liab": f"{-bal['lease_liability']:.2f}", "rou": f"{bal['rou_cost'] + bal['rou_accdep']:.2f}"}
         through: dict[str, Decimal] = defaultdict(lambda: ZERO)
         normal: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
-        for j in b.journals:
+        for j in journals:
             if j["month"] > key:
                 continue
             signed = Decimal(j["debit"]) - Decimal(j["credit"])
@@ -184,7 +207,13 @@ async def generate_journals(payload: LeasesGenerateJournalsPayload, ctx: JobCont
                 created_by=user,
             )
         )
-        lines = await build_batch_lines(conn, tid, key)
+        balances: dict[str, Any] = {}
+        lines = await build_batch_lines(conn, tid, key, balances)
+        if balances:
+            if "fx_balances" not in jbt.c:  # column from migration 0016; a worker reflected before it re-reads the table
+                await conn.run_sync(lambda c: metadata.reflect(c, only=["lease_journal_batches"], extend_existing=True))
+                jbt = metadata.tables["lease_journal_batches"]
+            await conn.execute(jbt.update().where(jbt.c.id == batch_id).values(fx_balances=balances))
         if lines:
             await conn.execute(
                 jlt.insert(),

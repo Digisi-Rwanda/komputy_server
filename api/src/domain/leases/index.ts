@@ -27,7 +27,7 @@ export const STEPS = [
   "approve",
   "post",
 ] as const;
-export const SETUP_KINDS = ["policies", "curves", "gl"] as const;
+export const SETUP_KINDS = ["policies", "curves", "gl", "fx"] as const;
 export const EVENTS = ["index", "term", "modification", "termination"] as const;
 export const RESOLUTIONS = [
   "accrue",
@@ -209,6 +209,13 @@ export function completeStepState(
 }
 
 /** Steps whose checks are automatic: "Run month-end" completes them when they pass. */
+/** Every month from `from` to `to` (YYYY-MM), inclusive. */
+export function monthKeys(from: string, to: string): string[] {
+  const out: string[] = [];
+  for (let m = from; m <= to && out.length < 1200; m = nextMonthKey(m)) out.push(m);
+  return out;
+}
+
 export const AUTO_STEPS = ["cutoff", "rates", "events", "matching", "reconcile"] as const;
 export const RUN_STATES = ["generating", "warning", "blocked", "payments", "approval", "post", "lock", "locked"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -243,4 +250,5 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   restoration_provision: "Restoration provision", idc_clearing: "Initial direct costs clearing", incentive_receivable: "Lease incentive received",
   modification_gain_loss: "Gain / loss on lease modification", lease_expense: "Lease expense (exempt leases)",
   slb_asset: "Asset sold in sale and leaseback (carrying amount)", slb_financing: "Sale and leaseback financing", slb_interest: "Interest expense: sale and leaseback financing", slb_gain: "Gain / loss on sale and leaseback",
+  fx_gain_loss: "Exchange differences: leases",
 };
