@@ -1,5 +1,6 @@
 // Zod request/response schemas for leases/close (owner: N3). Money/rates: use `decimal` from core/http/dto.
 import { z } from "zod";
+import { RUN_STATES } from "@/domain/leases";
 import { decimal, dto } from "@/core/http/dto";
 
 export class StepDto extends dto(z.object({ note: z.string().max(2000).default(""), acceptWarning: z.boolean().default(false) })) {}
@@ -20,6 +21,7 @@ export const CloseOut = z.object({
   issues: z.record(z.string(), z.object({ errors: z.array(z.string()), warnings: z.array(z.string()) })), reconciliations: z.array(Recon), sourceChecksum: z.string(),
 });
 export const OkOut = z.object({ ok: z.literal(true) });
+export const RunOut = z.object({ state: z.enum(RUN_STATES), step: z.string().nullable(), errors: z.array(z.string()), warnings: z.array(z.string()), completed: z.array(z.string()) });
 export const QueuedOut = z.object({ queued: z.literal(true) });
 export const MatchOut = z.object({ matched: z.number(), unmatched: z.number() });
 export const ConfirmedOut = z.object({ confirmed: z.number() });

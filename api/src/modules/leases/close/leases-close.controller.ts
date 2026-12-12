@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, Patch, Post } from "@nestjs/common";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
-import { CloseOut, ConfirmedOut, ConfirmScheduledDto, LockDto, MatchOut, OkOut, PaymentsDto, PeriodsOut, QueuedOut, ReopenDto, ResolveDto, StepDto } from "./leases-close.dto";
+import { CloseOut, RunOut, ConfirmedOut, ConfirmScheduledDto, LockDto, MatchOut, OkOut, PaymentsDto, PeriodsOut, QueuedOut, ReopenDto, ResolveDto, StepDto } from "./leases-close.dto";
 import { LeasesCloseService } from "./leases-close.service";
 
 /** /api/leases/close (owner: N3). Every handler uses @Route({...}). */
@@ -21,6 +21,10 @@ export class LeasesCloseController {
   @Post(":period/start")
   @Route({ auth: "user", permission: "leases.prepare", out: OkOut })
   start(@Param("period") p: string, @CurrentUser() u: SessionUser) { return this.svc.start(u, p); }
+
+  @Post(":period/run")
+  @Route({ auth: "user", permission: "leases.prepare", out: RunOut })
+  run(@Param("period") p: string, @CurrentUser() u: SessionUser) { return this.svc.run(u, p); }
 
   @Post(":period/steps/:step/complete")
   @Route({ auth: "user", permission: "leases.prepare", out: OkOut })

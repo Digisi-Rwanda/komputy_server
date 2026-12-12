@@ -1,8 +1,9 @@
-import { expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type { Principal } from "@/domain/auth/policy";
 import {
   canDecideVersion,
   completeStepState,
+  runDecision,
   initialSteps,
   inForce,
   legacyRole,
@@ -94,4 +95,26 @@ test("steps and setup in force", () => {
   ];
   expect(inForce(vs, "2026-09-30")?.version).toBe(1);
   expect(inForce(vs, "2025-01-01")?.version).toBe(1);
+});
+
+describe("runDecision (Run month-end)", () => {
+  const ok = { errors: [], warnings: [] };
+  it("completes automatic steps whose checks pass and skips done ones", () => {
+    expect(runDecision("cutoff", "todo", ok)).toBe("complete");
+    expect(runDecision("reconcile", "todo", ok)).toBe("complete");
+    expect(runDecision("rates", "done", null)).toBe("skip");
+    expect(runDecision("events", "warning", null)).toBe("skip");
+  });
+  it("stops for a person on warnings, errors and unresolved payments", () => {
+    expect(runDecision("events", "todo", { errors: [], warnings: ["2 changes pending"] })).toBe("warning");
+    expect(runDecision("rates", "todo", { errors: ["No approved curve"], warnings: [] })).toBe("blocked");
+    expect(runDecision("matching", "todo", { errors: ["3 payments need a resolution"], warnings: [] })).toBe("payments");
+  });
+  it("queues journals when missing or stale, and never approves or posts by itself", () => {
+    expect(runDecision("generate", "todo", null)).toBe("generate");
+    expect(runDecision("generate", "done", null, true)).toBe("generate");
+    expect(runDecision("generate", "done", null, false)).toBe("skip");
+    expect(runDecision("approve", "todo", ok)).toBe("approval");
+    expect(runDecision("post", "todo", ok)).toBe("post");
+  });
 });

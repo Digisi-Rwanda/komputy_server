@@ -9,7 +9,7 @@ import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseVersions } from "@/db/schema";
-import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, nextMonthKey, STEPS, type Step } from "@/domain/leases";
+import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
 import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
 
 type CloseRow = typeof leaseCloseRuns.$inferSelect;
@@ -90,6 +90,61 @@ export class LeasesCloseService {
       await tenantScoped(tx, leaseCloseRuns, t).insert({ id: newId(), period: key, startedBy: u.id, steps: initialSteps() });
       await audit(tx, this.audit, "close.start", "leases.close", key);
       return { ok: true as const };
+    });
+  }
+
+  /**
+   * "Run month-end": start the month if needed, complete every step whose checks pass, queue the journals, and stop at
+   * the first thing that needs a person. Each automatic completion is audited as "Checked automatically".
+   */
+  run(u: SessionUser, key: string) {
+    need.prepare(u);
+    const t = tid(u);
+    return this.tx.run(async (tx) => {
+      const out = (state: RunState, step: string | null, completed: string[], is?: { errors: string[]; warnings: string[] }) =>
+        ({ state, step, errors: is?.errors ?? [], warnings: is?.warnings ?? [], completed });
+      const p = await this.period(tx, t, key, true);
+      if (p.status === "locked") return out("locked", null, []);
+      let c = await this.close(tx, t, key);
+      if (!c) {
+        const [prev] = await tenantScoped(tx, leasePeriods, t).select(and(lt(leasePeriods.key, key), ne(leasePeriods.status, "locked"))).limit(1);
+        if (prev) return out("blocked", "start", [], { errors: [`Close ${prev.key} first.`], warnings: [] });
+        await tenantScoped(tx, leasePeriods, t).update({ status: "closing" }, eq(leasePeriods.id, p.id));
+        await tenantScoped(tx, leaseCloseRuns, t).insert({ id: newId(), period: key, startedBy: u.id, steps: initialSteps() });
+        await audit(tx, this.audit, "close.start", "leases.close", key);
+        c = (await this.close(tx, t, key))!;
+      }
+      let steps = c.steps as Step[];
+      const completed: string[] = [];
+      const save = async () => { if (completed.length) await this.setSteps(tx, t, c!, steps); };
+      for (const sid of STEPS) {
+        const s = steps.find((x) => x.id === sid)!;
+        let stale = false, is: { errors: string[]; warnings: string[] } | null = null;
+        if (sid === "generate") {
+          const b = await this.batch(tx, t, c.batchId);
+          stale = !b || (b.status === "draft" && b.sourceChecksum !== (await sourceChecksum(tx, t)));
+          if (b && b.status !== "draft") stale = false; // an approved batch is regenerated only after reopening
+        } else if (s.status !== "done" && s.status !== "warning") is = await this.stepIssues(tx, t, c, sid);
+        const d = runDecision(sid, s.status, is, stale);
+        if (d === "skip") continue;
+        if (d === "complete") {
+          steps = completeStepState(steps, sid, u.id, new Date().toISOString(), "Checked automatically", false);
+          completed.push(sid);
+          await audit(tx, this.audit, `close.${sid}`, "leases.close", key, undefined, "Checked automatically");
+          continue;
+        }
+        await save();
+        if (d === "generate") {
+          await this.outbox.add(tx, { type: "leases.generate_journals", payload: { tenantId: t, closeRunId: c.id, requestedBy: u.id } });
+          await audit(tx, this.audit, "close.generate", "leases.close", key);
+          return out("generating", sid, completed);
+        }
+        if (d === "approval" && completed.includes("reconcile"))
+          await notify(tx, this.outbox, t, "*reviewer", `Journals for ${key} are ready to approve`, "Month-end reached approval: every automatic check passed.", "/leases/close");
+        return out(d, sid, completed, is ?? undefined);
+      }
+      await save();
+      return out("lock", null, completed);
     });
   }
 

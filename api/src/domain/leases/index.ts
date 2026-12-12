@@ -208,6 +208,29 @@ export function completeStepState(
   return out;
 }
 
+/** Steps whose checks are automatic: "Run month-end" completes them when they pass. */
+export const AUTO_STEPS = ["cutoff", "rates", "events", "matching", "reconcile"] as const;
+export const RUN_STATES = ["generating", "warning", "blocked", "payments", "approval", "post", "lock", "locked"] as const;
+export type RunState = (typeof RUN_STATES)[number];
+
+/**
+ * What "Run month-end" does at one step: skip it (done), complete it (its checks pass), queue the journals, or stop
+ * for a person. A warning needs someone to accept it with a reason; unresolved payments need someone to say what was
+ * paid; approval needs a second person; posting needs the ERP reference. `stale`: the draft batch no longer matches the
+ * approved leases.
+ */
+export function runDecision(sid: string, status: string, issues: { errors: string[]; warnings: string[] } | null, stale = false): "skip" | "complete" | "generate" | RunState {
+  const done = status === "done" || status === "warning";
+  if (sid === "generate") return !done || stale ? "generate" : "skip";
+  if (done) return "skip";
+  if ((AUTO_STEPS as readonly string[]).includes(sid)) {
+    if (issues?.errors.length) return sid === "matching" ? "payments" : "blocked";
+    if (issues?.warnings.length) return "warning";
+    return "complete";
+  }
+  return sid === "approve" ? "approval" : "post";
+}
+
 export const allStepsDoneExceptPost = (steps: Step[]) =>
   steps.every(
     (s) => s.id === "post" || s.status === "done" || s.status === "warning",

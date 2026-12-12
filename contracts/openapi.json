@@ -27533,6 +27533,102 @@
         ]
       }
     },
+    "/api/leases/close/{period}/run": {
+      "post": {
+        "operationId": "LeasesCloseController_run",
+        "parameters": [
+          {
+            "name": "period",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "errorType",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "errorType": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "generating",
+                            "warning",
+                            "blocked",
+                            "payments",
+                            "approval",
+                            "post",
+                            "lock",
+                            "locked"
+                          ]
+                        },
+                        "step": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "errors": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "warnings": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "completed": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "step",
+                        "errors",
+                        "warnings",
+                        "completed"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "LeasesClose"
+        ]
+      }
+    },
     "/api/leases/close/{period}/steps/{step}/complete": {
       "post": {
         "operationId": "LeasesCloseController_step",
