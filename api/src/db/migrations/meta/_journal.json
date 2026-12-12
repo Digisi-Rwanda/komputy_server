@@ -99,6 +99,13 @@
       "when": 1797071051643,
       "tag": "0013_sme_section20",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797073063621,
+      "tag": "0014_ifrs18_leases",
+      "breakpoints": true
     }
   ]
 }

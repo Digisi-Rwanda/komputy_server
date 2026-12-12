@@ -167,6 +167,8 @@ export async function recalcBooks(tx: Tx, outbox: OutboxService, tenantId: strin
   for (const [leaseId, v] of last) await outbox.add(tx, { type: "leases.calculate", payload: { tenantId, leaseId, versionId: v.id, mode: "books", requestedBy: userId } });
   return last.size;
 }
+/** IFRS 18.C1: the first day of the first financial year beginning on or after 1 January 2027. */
+export const ifrs18Required = (fyStartMonth: number) => `2027-${String(fyStartMonth || 1).padStart(2, "0")}-01`;
 export const FRAMEWORKS = { IFRS16: "IFRS 16 (2016, as amended)", SMES: "IFRS for SMEs Section 20 (third edition, 2025)" } as const;
 
 // ─── Setup lookups ─────────────────────────────────────────────────────────

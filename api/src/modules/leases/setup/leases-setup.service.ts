@@ -9,7 +9,7 @@ import type { SessionUser } from "@/core/http/context";
 import { principalOf } from "@/core/auth/principal";
 import { leaseEntities, leasePeriods, leases, leaseSetupVersions } from "@/db/schema";
 import { ASSET_CLASSES, decStr, isDecimal, isIsoDate, isMonthKey, legacyRole, SETUP_KINDS } from "@/domain/leases";
-import { audit, entityOf, FRAMEWORKS, recalcBooks, iso, leaseConflict, leaseForbidden, leaseInvalid, leaseNotFound, members, need, notify, serSetup, setupStatus, setupVersions, tid } from "../common";
+import { audit, entityOf, FRAMEWORKS, ifrs18Required, recalcBooks, iso, leaseConflict, leaseForbidden, leaseInvalid, leaseNotFound, members, need, notify, serSetup, setupStatus, setupVersions, tid } from "../common";
 import type { EntityDto, SetupDto } from "./leases-setup.dto";
 
 const LABEL: Record<string, string> = { gl: "GL mapping", curves: "Discount rate curve", policies: "Policy" };
@@ -71,7 +71,8 @@ export class LeasesSetupService {
           { id: "policies", label: "Policies", status: stepOf("policies", status.policy) },
           { id: "rates", label: "Rate curves", status: stepOf("curves", status.rates) },
         ] as { id: string; label: string; status: "approved" | "pending" | "draft" | "not-started" }[],
-        entity: e && { id: e.id, name: e.name, currency: e.currency, country: e.country, fyStartMonth: e.fyStartMonth },
+        entity: e && { id: e.id, name: e.name, currency: e.currency, country: e.country, fyStartMonth: e.fyStartMonth,
+          ifrs18From: e.ifrs18From ?? null, ifrs18Required: ifrs18Required(e.fyStartMonth), interestPaidActivity: e.interestPaidActivity === "operating" ? "operating" as const : "financing" as const },
         book: e && { id: e.id, entityId: e.id, name: e.bookName, framework: e.framework, standardVersion: e.standardVersion },
         periods: periods.map((p) => ({ key: p.key, status: p.status, lockedBy: p.lockedBy, lockedAt: iso(p.lockedAt), reopenLog: p.reopenLog })),
         policies: sv.filter((v) => v.kind === "policies").map(serSetup),
@@ -94,7 +95,15 @@ export class LeasesSetupService {
       const e = await entityOf(tx, t, true);
       const [has] = await tenantScoped(tx, leases, t).select().limit(1);
       const framework = b.framework ?? (e?.framework === "SMES" ? "SMES" : "IFRS16");
-      const vals = { name, country: b.country ?? "", bookName: book, currency, fyStartMonth: fy, framework, standardVersion: FRAMEWORKS[framework] };
+      // IFRS 18.C1: from the first year beginning on or after 1 January 2027, or an earlier year when applied early.
+      const ifrs18From = b.ifrs18From === undefined ? (e?.ifrs18From ?? null) : b.ifrs18From;
+      if (ifrs18From && ifrs18From !== ifrs18Required(fy)) {
+        if (Number(ifrs18From.slice(5, 7)) !== fy) throw leaseInvalid("IFRS 18 starts on the first day of a financial year.", "ifrs18From");
+        if (ifrs18From > ifrs18Required(fy)) throw leaseInvalid(`IFRS 18 is required from ${ifrs18Required(fy)}; only an earlier year can be chosen.`, "ifrs18From");
+      }
+      const interestPaidActivity = b.interestPaidActivity ?? (e?.interestPaidActivity === "operating" ? "operating" : "financing");
+      const vals = { name, country: b.country ?? "", bookName: book, currency, fyStartMonth: fy, framework, standardVersion: FRAMEWORKS[framework],
+        ifrs18From: ifrs18From && ifrs18From !== ifrs18Required(fy) ? ifrs18From : null, interestPaidActivity };
       if (!e) await tenantScoped(tx, leaseEntities, t).insert({ id: newId(), ...vals });
       else {
         if (has && (e.currency !== currency || e.fyStartMonth !== fy)) throw leaseInvalid("Currency and financial year are locked once leases exist.");

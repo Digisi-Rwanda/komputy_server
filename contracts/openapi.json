@@ -17936,6 +17936,20 @@
                             },
                             "fyStartMonth": {
                               "type": "number"
+                            },
+                            "ifrs18From": {
+                              "nullable": true,
+                              "type": "string"
+                            },
+                            "ifrs18Required": {
+                              "type": "string"
+                            },
+                            "interestPaidActivity": {
+                              "type": "string",
+                              "enum": [
+                                "financing",
+                                "operating"
+                              ]
                             }
                           },
                           "required": [
@@ -17943,7 +17957,10 @@
                             "name",
                             "currency",
                             "country",
-                            "fyStartMonth"
+                            "fyStartMonth",
+                            "ifrs18From",
+                            "ifrs18Required",
+                            "interestPaidActivity"
                           ],
                           "additionalProperties": false
                         },
@@ -28991,6 +29008,31 @@
                         "framework": {
                           "default": "IFRS",
                           "type": "string"
+                        },
+                        "ifrs18": {
+                          "nullable": true,
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "string"
+                            },
+                            "applies": {
+                              "type": "boolean"
+                            },
+                            "firstYear": {
+                              "type": "boolean"
+                            },
+                            "early": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "applies",
+                            "firstYear",
+                            "early"
+                          ],
+                          "additionalProperties": false
                         },
                         "leases": {
                           "type": "number"

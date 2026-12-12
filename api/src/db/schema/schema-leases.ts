@@ -32,6 +32,10 @@ export const leaseEntities = pgTable(
     bookName: text("book_name").notNull(),
     framework: varchar("framework", { length: 16 }).default("IFRS16").notNull(),
     standardVersion: text("standard_version").default("IFRS 16 (2016, as amended)").notNull(),
+    /** IFRS 18: first day of the first financial year presented under it when applied early (C1); null = the first year beginning on or after 1 January 2027. */
+    ifrs18From: date("ifrs18_from", { mode: "string" }),
+    /** IAS 7 as amended by IFRS 18: financing (34A), or operating for an entity whose main business is investing or financing customers (34B-34D). */
+    interestPaidActivity: varchar("interest_paid_activity", { length: 16 }).default("financing").notNull(),
     leaseSeq: integer("lease_seq").default(0).notNull(),
     batchSeq: integer("batch_seq").default(0).notNull(),
     importSeq: integer("import_seq").default(0).notNull(),

@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from komputy_workers.leases import ifrs18
 from komputy_workers.leases.domain.dates import month_end
 
 D0 = Decimal("0")
@@ -139,7 +140,7 @@ def _row(lbl: str, *vals: Any, kind: str | None = None) -> dict:
     return {"label": lbl, "values": [v if isinstance(v, str) else m2(v) for v in vals], **({"kind": kind} if kind else {})}
 
 
-def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: dict, items: list[str], entity: str = "") -> dict[str, Any]:
+def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: dict, items: list[str], entity: str = "", x18: dict | None = None) -> dict[str, Any]:
     """The notes for the financial year to `key` (YYYY-MM) with comparatives. `leases`: one dict per lease with an approved
     version: code, name, assetClass, currency, exempt (None | short_term | low_value), rows (schedule, by month), expense
     and paid ({month: amount} for exempt leases), rate (Decimal | None), commencement, options ([{kind, reasonablyCertain}]),
@@ -149,6 +150,9 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     now, before = _window(leases, cur_from, key), _window(leases, prior_from, prior_key)
     end_date, prior_end = month_end(key), month_end(prior_key)
     cols = [f"Year to {end_date}", f"Year to {prior_end}"]
+    applies18 = bool(x18 and x18["applies"])
+    if applies18 and x18 and x18["firstYear"]:
+        cols = [f"Year to {end_date}", f"Year to {prior_end} (restated)"]
     warnings: list[str] = []
     other_ccy = sorted({lz["currency"] for lz in leases if lz["currency"] and lz["currency"] != currency})
     if other_ccy:
@@ -246,7 +250,9 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     policy = [
         f"{who} leases {', '.join(sorted({label(lz['assetClass']).lower() for lz in cap})) or 'assets'}. At the start of each lease it recognises a right-of-use asset and a lease liability. "
         "The liability is the present value of the lease payments not yet paid; the asset is the liability plus payments made before the start, initial direct costs and restoration costs, less incentives received.",
-        "The right-of-use asset is depreciated on a straight-line basis over the shorter of the lease term and the asset's useful life. Interest on the liability is charged to finance costs.",
+        "The right-of-use asset is depreciated on a straight-line basis over the shorter of the lease term and the asset's useful life. "
+        + ("Depreciation is classified in the operating category of the statement of profit or loss and interest on the liability in the financing category."
+           if applies18 else "Interest on the liability is charged to finance costs."),
         "Payments are discounted at the rate implicit in the lease where it can be readily determined, and otherwise at the incremental borrowing rate."
         + (f" The weighted average rate applied to leases added in the year was {now['rate'] * 100:.2f}%." if now["rate"] is not None else ""),
         "When payments change with an index such as CPI, the liability is remeasured at the original discount rate when the change takes effect. "
@@ -270,14 +276,38 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     if not judgements:
         judgements.append("No extension options, index-linked payments or signed leases not yet started affect future cash outflows beyond the liability.")
 
+    if applies18 and x18 and x18["early"]:
+        policy.append(f"{who} applies IFRS 18 Presentation and Disclosure in Financial Statements from the year beginning {x18['from']}, earlier than required.")
+    elif x18 and not applies18:
+        policy.append(
+            f"IFRS 18 Presentation and Disclosure in Financial Statements applies from the year beginning {x18['from']}. "
+            "For leases it changes presentation only: interest on lease liabilities will be in the financing category of profit or loss and depreciation of right-of-use assets in the operating category, "
+            f"interest paid on leases will be presented in {ACTIVITY18[x18['interestPaid']]}, and comparatives will be restated. The amounts recognised for leases do not change."
+        )
+    if applies18 and x18:
+        pl_rows, pl_title, pl_refs = categorised(x18, classes, dn, db, now, before), "Lease amounts in profit or loss, by IFRS 18 category", "IFRS 16.53(a)-(f); IFRS 18.47, 52, 61, B54(c)"
+        f = x18["cashFlows"]
+        cash_rows = [
+            _row(f"Principal portion of lease payments ({ACTIVITY18[f['principal']]})", cn[0], cb[0]), _row(f"Interest portion of lease payments ({ACTIVITY18[f['interest']]})", cn[1], cb[1]),
+            _row(f"Short-term and low-value lease payments ({ACTIVITY18[f['exempt']]})", cn[2], cb[2]), _row("Total cash outflow for leases", cn[3], cb[3], kind="total"),
+        ]
+        cash_text = [
+            f"Principal is presented in {ACTIVITY18[f['principal']]} (IAS 7.17(e)). Interest paid is presented in {ACTIVITY18[f['interest']]} "
+            + ("(IAS 7.34A)." if f["interest"] == "financing" else "(IAS 7.34B-34D, the company's main business being investing or financing customers).")
+            + f" Short-term and low-value lease payments are presented in {ACTIVITY18[f['exempt']]} (IFRS 16.50(c))."
+        ]
+        pl_text = [f"Depreciation of right-of-use assets ({currency} {m2(sum(dn.values(), D0))}) is part of the depreciation total in the single note required if expenses are presented by function (IFRS 18.83(a)(i))."]
+    else:
+        pl_title, pl_refs, pl_text = "Amounts recognised in profit or loss", "IFRS 16.53(a)-(f)", []
+        cash_text = ["Principal is presented in financing activities. Short-term and low-value lease payments are presented in operating activities."]
+
     notes = [
-        {"id": "policy", "title": "Leases: accounting policy", "refs": "IFRS 16.59-60", "text": policy, "tables": []},
+        {"id": "policy", "title": "Leases: accounting policy", "refs": "IFRS 16.59-60" + ("" if applies18 or not x18 else "; IAS 8.30"), "text": policy, "tables": []},
         {"id": "rou", "title": "Right-of-use assets", "refs": "IFRS 16.53(a), (h), (j)", "text": [], "tables": rou_tables},
         {"id": "liabilities", "title": "Lease liabilities", "refs": "IFRS 16.47; IAS 7.44A-E; IAS 1.60", "text": [], "tables": [liab_table]},
-        {"id": "pl", "title": "Amounts recognised in profit or loss", "refs": "IFRS 16.53(a)-(f)", "text": [], "tables": [{"columns": ["", *cols], "rows": pl_rows}]},
-        {"id": "cash", "title": "Cash outflow for leases", "refs": "IFRS 16.53(g); IFRS 16.50", "text": [
-            "Principal is presented in financing activities. Short-term and low-value lease payments are presented in operating activities.",
-        ], "tables": [{"columns": ["", *cols], "rows": cash_rows}]},
+        {"id": "pl", "title": pl_title, "refs": pl_refs, "text": pl_text, "tables": [{"columns": ["", *cols], "rows": pl_rows}]},
+        {"id": "cash", "title": "Cash outflow for leases", "refs": "IFRS 16.53(g); IFRS 16.50" + ("; IAS 7.17(e), 34A-34D" if applies18 else ""), "text": cash_text,
+         "tables": [{"columns": ["", *cols], "rows": cash_rows}]},
         {"id": "maturity", "title": "Maturity analysis of lease liabilities", "refs": "IFRS 16.58; IFRS 7.39", "text": [
             f"Contractual undiscounted payments at {end_date}.",
         ], "tables": [{"columns": ["", f"At {end_date}"], "rows": mat_rows}]},
@@ -287,6 +317,8 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         ], "tables": []},
         {"id": "judgements", "title": "Future cash outflows not in the liability", "refs": "IFRS 16.59(b)", "text": judgements, "tables": []},
     ]
+    if applies18 and x18 and x18["firstYear"]:
+        notes.append(transition18(x18, prior_end, db, before, cb))
     have = {n["id"] for n in notes}
     checklist = []
     for it in items:
@@ -296,8 +328,10 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
             "status": "included" if where in have else "manual",
             "note": "" if where in have else ("Add from your own records" if where == "" else "Komputy doesn't cover this item yet"),
         })
+    checklist += checklist18(x18, applies18)
     return {
         "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency, "framework": "IFRS",
+        "ifrs18": {k: x18[k] for k in ("from", "applies", "firstYear", "early")} if x18 else None,
         "leases": len(cap), "exemptLeases": n_short + n_low, "warnings": warnings, "notes": notes, "checklist": checklist,
     }
 
@@ -308,9 +342,12 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.domain.engine import build_cash_flows
     from komputy_workers.leases.rules import params
-    from komputy_workers.runtime.db import table
+    from komputy_workers.runtime.db import metadata, table
 
     lt, vt, et, st = table("leases"), table("lease_versions"), table("lease_entities"), table("lease_setup_versions")
+    if "ifrs18_from" not in et.c:  # columns from migration 0014; a worker reflected before it re-reads the table
+        await conn.run_sync(lambda c: metadata.reflect(c, only=["lease_entities"], extend_existing=True))
+        et = metadata.tables["lease_entities"]
     pt = table("lease_payment_lines")
     key = period or date.today().strftime("%Y-%m")
     entity = (await conn.execute(select(et).where(et.c.tenant_id == tenant_id))).first()
@@ -354,7 +391,12 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         items = (await params(conn, "sme_disclosures", month_end(key))).get("items") or list(SME_ITEMS)
         return build_smes(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", items, entity.name if entity else "")
     items = (await params(conn, "disclosures", month_end(key))).get("items") or list(ITEMS)
-    return build(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", pol or {}, items, entity.name if entity else "")
+    fy = int(entity.fy_start_month or 1) if entity else 1
+    chosen = getattr(entity, "ifrs18_from", None) if entity else None
+    chosen_s = chosen.isoformat() if hasattr(chosen, "isoformat") else chosen
+    on = max(month_end(key), ifrs18.EFFECTIVE)  # an early adopter applies the provisions before the rulebook's effective date
+    x18 = ifrs18.status(fy_first(key, fy), fy, chosen_s, getattr(entity, "interest_paid_activity", None) if entity else None, await params(conn, "ifrs18_presentation", on))
+    return build(out, key, fy, entity.currency if entity else "USD", pol or {}, items, entity.name if entity else "", x18)
 
 
 SME_ITEMS: dict[str, tuple[str, str, str]] = {
@@ -465,6 +507,83 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
     }
 
 
+ACTIVITY18 = ifrs18.ACTIVITY
+
+
+def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, before: dict) -> list[dict]:
+    """IFRS 18: lease income and expenses grouped by statement of profit or loss category, with a total per category.
+    The categories come from the rulebook's ifrs18_presentation provision."""
+    cat = x18["categories"]
+    dep = (sum(dn.values(), D0), sum(db.values(), D0))
+    st, lv, gl = (now["pl"]["short_term"], before["pl"]["short_term"]), (now["pl"]["low_value"], before["pl"]["low_value"]), (-now["pl"]["gainLoss"], -before["pl"]["gainLoss"])
+    intr = (now["liab"]["interest"], before["liab"]["interest"])
+    lines: list[tuple[str, list[dict], tuple[Decimal, Decimal] | None]] = [
+        ("depreciation", [*[_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes], _row("Depreciation of right-of-use assets", *dep)], dep),
+        ("short_term", [_row("Short-term lease expense", *st)], st),
+        ("low_value", [_row("Low-value lease expense", *lv)], lv),
+        ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),
+        ("variable", [_row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED)], None),
+        ("interest", [_row("Interest on lease liabilities", *intr)], intr),
+    ]
+    total_label = {"operating": "Lease amounts in operating profit", "investing": "Lease amounts in the investing category", "financing": "Lease amounts in the financing category"}
+    out: list[dict] = []
+    for c in ("operating", "investing", "financing"):
+        mine = [x for x in lines if cat.get(x[0], "operating") == c]
+        if not mine:
+            continue
+        out.append({"label": ifrs18.CATEGORY[c], "values": [], "kind": "heading"})
+        for _, rows, _ in mine:
+            out += rows
+        out.append(_row(total_label[c], sum((a[0] for _, _, a in mine if a), D0), sum((a[1] for _, _, a in mine if a), D0), kind="total"))
+    out.append(_row("Income from subleasing", NOT_RECORDED, NOT_RECORDED))
+    return out
+
+
+def transition18(x18: dict, prior_end: str, db: dict, before: dict, cb: list[Decimal]) -> dict:
+    """IFRS 18.C3: the lease part of the reconciliation of the comparative year's profit or loss line items."""
+    cat = x18["categories"]
+
+    def where(k: str) -> str:
+        return ifrs18.CATEGORY[cat.get(k, "operating")]
+
+    rows = [
+        {"label": "Depreciation of right-of-use assets", "values": ["Operating expenses", where("depreciation"), m2(sum(db.values(), D0))]},
+        {"label": "Interest on lease liabilities", "values": ["Finance costs", where("interest"), m2(before["liab"]["interest"])]},
+        {"label": "Short-term and low-value lease expense", "values": ["Operating expenses", where("short_term"), m2(before["pl"]["short_term"] + before["pl"]["low_value"])]},
+        {"label": "(Gain) or loss on modifications and early ends", "values": ["Other gains and losses", where("gainLoss"), m2(-before["pl"]["gainLoss"])]},
+    ]
+    text = [
+        f"IFRS 18 is applied from the year beginning {x18['from']}" + (", earlier than required (IFRS 18.C1)." if x18["early"] else "."),
+        "It is applied retrospectively, so the comparative year is restated (IFRS 18.C2). The amounts recognised for leases do not change: only the category in which they are presented.",
+        f"Use these lines in the reconciliation of each profit or loss line item for the year to {prior_end} (IFRS 18.C3). The 'previously presented' captions are the usual ones: replace them with your own.",
+        f"Interest paid on leases in that year ({m2(cb[1])}) is presented in {ACTIVITY18[x18['cashFlows']['interest']]}; if it was in operating activities before, it moves.",
+    ]
+    return {"id": "ifrs18", "title": "First application of IFRS 18: lease amounts", "refs": "IFRS 18.C1-C3; IFRS 16.49", "text": text,
+            "tables": [{"columns": ["", "Previously presented in", "Under IFRS 18", f"Year to {prior_end}"], "rows": rows}]}
+
+
+def checklist18(x18: dict | None, applies: bool) -> list[dict]:
+    if not x18:
+        return []
+
+    def inc(item: str, lbl: str, refs: str) -> dict:
+        return {"item": item, "label": lbl, "refs": refs, "status": "included", "note": ""}
+
+    if not applies:
+        return [inc("ias8_new_standards", f"IFRS 18 issued but not yet effective (applies from {x18['from']})", "IAS 8.30-31")]
+    out = [
+        inc("ifrs18_categories", "Lease income and expenses in the IFRS 18 categories", "IFRS 18.47, 52, 61, B54(c); IFRS 16.49"),
+        inc("ifrs18_cash", "Lease cash flows classified under the amended IAS 7", "IAS 7.17(e), 34A-34D"),
+        {"item": "ifrs18_by_nature", "label": "Right-of-use depreciation in the by-nature note, if expenses are presented by function", "refs": "IFRS 18.83(a)(i)",
+         "status": "manual", "note": "Add the depreciation in the lease notes to your single note"},
+    ]
+    if x18["early"]:
+        out.append(inc("ifrs18_early", "Disclose that IFRS 18 is applied early", "IFRS 18.C1"))
+    if x18["firstYear"]:
+        out.append(inc("ifrs18_transition", "Reconciliation of the comparative year on first application", "IFRS 18.C3"))
+    return out
+
+
 def workbook(pack: dict[str, Any]) -> bytes:
     """The notes as an Excel workbook: one sheet of notes (numbers as numbers), one checklist."""
     import xlsxwriter
@@ -508,7 +627,7 @@ def workbook(pack: dict[str, Any]) -> bytes:
                 ws.write(r, c, h, head)
             r += 1
             for row in t["rows"]:
-                total = row.get("kind") == "total"
+                total = row.get("kind") in ("total", "heading")
                 ws.write(r, 0, row["label"], bold if total else None)
                 for c, v in enumerate(row["values"], 1):
                     try:
