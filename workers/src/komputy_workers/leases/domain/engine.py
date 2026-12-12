@@ -45,6 +45,10 @@ ACCOUNT_LABELS = {
     "incentive_receivable": "Lease incentive received",
     "modification_gain_loss": "Gain / loss on lease modification",
     "lease_expense": "Lease expense (exempt leases)",
+    "slb_asset": "Asset sold in sale and leaseback (carrying amount)",
+    "slb_financing": "Sale and leaseback financing",
+    "slb_interest": "Interest expense: sale and leaseback financing",
+    "slb_gain": "Gain / loss on sale and leaseback",
 }
 
 
@@ -195,6 +199,7 @@ class Segment:
     idc: Decimal = ZERO
     incentives: Decimal = ZERO
     restoration_pv: Decimal = ZERO
+    slb: Any = None  # domain.slb.SaleLeaseback on segment 0 of a sale and leaseback
     _idx: tuple[list[str], list[Decimal]] | None = field(default=None, repr=False)
 
     def to_json(self) -> dict[str, Any]:
@@ -213,6 +218,7 @@ class Segment:
             "rouAdj": s2(self.rou_adj),
             "gainLoss": s2(self.gain_loss),
             "penalty": s2(self.penalty),
+            **({"slb": self.slb.to_json()} if self.slb is not None else {}),
         }
 
 
@@ -242,6 +248,8 @@ def _rou_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
 
 def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment]:
     """inputs: [{start, terms, rate, event, scopeDecrease?, terminationPenalty?}]"""
+    from komputy_workers.leases.domain import slb
+
     if not inputs:
         return []
     comm = inputs[0]["terms"]["commencementDate"]
@@ -255,6 +263,11 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 if ev == "termination"
                 else [f for f in build_cash_flows(t) if i == 0 or f.at > inp["start"]]
             )
+            sale = None
+            if i == 0:  # a sale and leaseback: the financing's share of the rent never reaches the lease
+                sale, flows = slb.measure(t, flows, rate, day_count)
+            elif out:
+                flows = slb.less_financing(out[0].slb, flows)
             end = add_days(t["endDate"], 1)
             dep_end = add_days(t["usefulLifeEnd"], 1) if t.get("usefulLifeEnd") else end
             seg = Segment(
@@ -277,6 +290,9 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 seg.idc = D(t.get("initialDirectCosts"))
                 seg.incentives = D(t.get("incentivesReceived"))
                 seg.R0 = seg.L0 + seg.prepaid - seg.incentives + seg.idc + seg.restoration_pv
+                if sale is not None:  # 100(a): the retained share of the carrying amount; 103: no right-of-use asset
+                    seg.slb = sale
+                    seg.R0 = sale.rou + seg.idc + seg.restoration_pv if sale.is_sale else ZERO
                 out.append(seg)
                 continue
             prev = out[i - 1]
@@ -510,7 +526,13 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
         def base(kind: str, memo: str, r: dict[str, Any] = r) -> dict[str, Any]:
             return {"month": r["month"], "date": r["periodEnd"], "kind": kind, "memo": memo}
 
-        if D(r["additions"]) > 0 or D(r["rouAdditions"]) > 0:
+        if s0.slb is not None and r["month"] == month_key(s0.start):
+            from komputy_workers.leases.domain import slb
+
+            for acc, dr, cr in slb.initial_lines(s0.slb, s0.start, D(r["additions"]), D(r["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv):
+                if dr or cr:
+                    out.append({**base("initial", "Sale and leaseback: initial recognition"), "account": acc, "debit": s2(dr), "credit": s2(cr)})
+        elif D(r["additions"]) > 0 or D(r["rouAdditions"]) > 0:
             lines = [
                 ["rou_cost", D(r["rouAdditions"]), ZERO],
                 ["incentive_receivable", r2(s0.incentives), ZERO],
@@ -546,6 +568,9 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
             "cash_payable",
             D(r["payments"]),
         )
+        if s0.slb is not None:
+            _pair(out, base("slb_interest", "Sale and leaseback financing: interest"), "slb_interest", "slb_financing", D(r.get("slbInterest")))
+            _pair(out, base("slb_payment", "Sale and leaseback financing: repaid from the rent"), "slb_financing", "cash_payable", D(r.get("slbPayments")))
         _pair(
             out,
             base("depreciation", "ROU depreciation"),
@@ -644,7 +669,18 @@ def integrity_checks(
     rou_in = total("rouAdditions") + total("rouAdjustment")
     rou_out = total("depreciation") + total("rouDerecognised")
     tol = Decimal("0.005")
+    extra = []
+    if segs and segs[0].slb is not None:
+        fin_in = total("slbAdditions") + total("slbInterest")
+        extra.append({
+            "id": "slb-zero",
+            "label": "Sale and leaseback financing is repaid by the end",
+            "ok": terminated or (bool(last) and D(last["slbClosing"]) == 0 and abs(fin_in - total("slbPayments")) <= tol),
+            "expected": "0.00",
+            "actual": last["slbClosing"] if last else "-",
+        })
     return [
+        *extra,
         {
             "id": "liab-zero",
             "label": "Liability derecognised on termination"
@@ -711,6 +747,12 @@ class Computation:
 def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Computation:
     segs = build_segments(inputs, day_count)
     rows = build_schedule(segs, day_count)
+    if segs and segs[0].slb is not None and rows:
+        from komputy_workers.leases.domain import slb
+
+        s0 = segs[0]
+        lines = slb.initial_lines(s0.slb, s0.start, D(rows[0]["additions"]), D(rows[0]["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv)
+        slb.schedule(s0.slb, rows, s0.start, day_count, lines[-1][2] - lines[-1][1])
     journals = build_journals(rows, segs)
     checks = integrity_checks(rows, journals, segs)
     flows = build_cash_flows(segs[-1].terms) if segs else []

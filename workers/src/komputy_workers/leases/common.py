@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 from ulid import ULID
 
+from komputy_workers.leases.domain import slb
 from komputy_workers.leases.domain.dates import add_days, is_iso_date, months_between
 from komputy_workers.runtime import events
 from komputy_workers.runtime.config import settings
@@ -287,6 +288,14 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         if not ml.get("amount") or D(ml["amount"]) == 0:
             e[f"line{i}"] = f"Line {i + 1}: amount is required."
     exempt = is_exempt(v)
+    if v.event == "initial" and slb.facts(t) is not None:
+        e.update(slb.errors(t))
+        if exempt:
+            e["slb"] = "A sale and leaseback can't use the short-term or low-value exemption: answer No to that question."
+        from komputy_workers.leases.sme import SMES, framework_of
+
+        if await framework_of(conn, lease.tenant_id) == SMES:
+            e["slb"] = "Sale and leaseback under IFRS for SMEs (Section 20.32-20.35) isn't built yet. Record this one outside Komputy for now."
     rate = v.rate or {}
     if not exempt:
         if not rate.get("value"):

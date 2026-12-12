@@ -242,4 +242,5 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   interest_expense: "Interest expense: leases", depreciation_expense: "Depreciation expense: ROU", cash_payable: "Cash / accounts payable",
   restoration_provision: "Restoration provision", idc_clearing: "Initial direct costs clearing", incentive_receivable: "Lease incentive received",
   modification_gain_loss: "Gain / loss on lease modification", lease_expense: "Lease expense (exempt leases)",
+  slb_asset: "Asset sold in sale and leaseback (carrying amount)", slb_financing: "Sale and leaseback financing", slb_interest: "Interest expense: sale and leaseback financing", slb_gain: "Gain / loss on sale and leaseback",
 };

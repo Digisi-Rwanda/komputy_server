@@ -1,0 +1,203 @@
+"""Sale and leaseback, seller-lessee: IFRS 16.98-103, with 102A (Lease Liability in a Sale and Leaseback, 2022).
+
+Terms carry `saleLeaseback`: {isSale, carryingAmount, fairValue, proceeds, repurchasePrice?}.
+
+The transfer is a sale (100(a)): the right-of-use asset is the part of the asset's carrying amount that the leaseback
+keeps, carrying amount x (value of the leaseback / fair value), and only the gain on the rights transferred is
+recognised. Proceeds above fair value are extra financing from the buyer (101(b)), repaid out of the rent; proceeds
+below fair value are a prepayment of rent (101(a)). The adjustment is measured as proceeds less fair value (102(a)).
+
+The transfer is not a sale (103): the asset stays on the books and the proceeds are a financial liability under
+IFRS 9, at amortised cost, so the rent (and any repurchase price) repays it at its effective interest rate.
+
+The financing is a fixed share of each contractual payment, decided at commencement, so later remeasurements of the
+lease never move it: 102A keeps the retained gain out of revised lease payments.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
+from typing import Any
+
+from komputy_workers.leases.domain.dates import add_days, month_key, next_month_key
+from komputy_workers.leases.domain.engine import CTX, ZERO, D, Flow, df, r2, s2, tau
+
+ROW_KEYS = ("slbGain", "slbAdditions", "slbInterest", "slbPayments", "slbClosing")
+
+
+@dataclass
+class SaleLeaseback:
+    is_sale: bool
+    carrying: Decimal
+    fair_value: Decimal
+    proceeds: Decimal
+    financing: Decimal  # 101(b) above fair value, or all the proceeds (103)
+    prepayment: Decimal  # 101(a) below fair value
+    rate: Decimal  # the lease's rate, or the effective interest rate when the transfer isn't a sale
+    flows: list[Flow] = field(default_factory=list)  # the financing's part of each contractual payment
+    rights: Decimal = ZERO  # what the leaseback is worth at commencement: lease payments + any prepayment
+    rou: Decimal = ZERO  # 100(a): carrying amount x rights / fair value
+    gain: Decimal = ZERO  # the gain (or loss) on the rights transferred
+
+    def at_commencement(self, comm: str) -> Decimal:
+        return sum((f.amount for f in self.flows if f.at <= comm), ZERO)
+
+    def balance(self, s: str, comm: str, dc: str) -> Decimal:
+        """Amortised cost at instant s: the financing flows still to come, at the financing's rate."""
+        with localcontext(CTX):
+            ts = tau(comm, s, dc)
+            return sum((f.amount * df(self.rate, tau(comm, f.at, dc) - ts) for f in self.flows if f.at > s), ZERO)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "isSale": self.is_sale, "carryingAmount": s2(self.carrying), "fairValue": s2(self.fair_value),
+            "proceeds": s2(self.proceeds), "financing": s2(self.financing), "prepayment": s2(self.prepayment),
+            "rate": str(self.rate), "rights": s2(self.rights), "rou": s2(self.rou), "gain": s2(self.gain),
+        }
+
+
+def facts(t: dict[str, Any]) -> dict[str, Any] | None:
+    s = t.get("saleLeaseback")
+    return s if isinstance(s, dict) and s.get("isSale") is not None else None
+
+
+def errors(t: dict[str, Any]) -> dict[str, str]:
+    """What the wizard and the validator say before anything is calculated."""
+    s = facts(t)
+    if s is None:
+        return {}
+    e: dict[str, str] = {}
+    pr = D(s.get("proceeds"))
+    if pr <= 0:
+        e["slbProceeds"] = "Enter what the buyer paid."
+    if s["isSale"]:
+        if D(s.get("fairValue")) <= 0:
+            e["slbFairValue"] = "Enter the asset's fair value on the date of sale."
+        if D(s.get("carryingAmount")) < 0:
+            e["slbCarrying"] = "The carrying amount can't be negative."
+    else:
+        if D(s.get("repurchasePrice")) < 0:
+            e["slbRepurchase"] = "The repurchase price can't be negative."
+        if D(t.get("initialDirectCosts")) or D(t.get("restorationEstimate")):
+            e["slb"] = "When the transfer isn't a sale the asset stays on your books: there's no right-of-use asset to add costs to."
+    if D(t.get("prepaidBeforeCommencement")) or D(t.get("incentivesReceived")):
+        e["slb"] = "A sale and leaseback has no rent paid before the start and no incentives: the sale price carries them."
+    return e
+
+
+def _pv(flows: list[Flow], rate: Decimal, comm: str, dc: str) -> Decimal:
+    with localcontext(CTX):
+        return sum((f.amount * df(rate, tau(comm, f.at, dc)) for f in flows if f.at >= comm), ZERO)
+
+
+def _effective_rate(flows: list[Flow], target: Decimal, comm: str, dc: str) -> Decimal:
+    """IFRS 9 effective interest rate: the rate at which the payments are worth exactly the proceeds."""
+    lo, hi = Decimal("-0.99"), Decimal("10")
+    with localcontext(CTX):
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            if _pv(flows, mid, comm, dc) > target:
+                lo = mid
+            else:
+                hi = mid
+        return ((lo + hi) / 2).quantize(Decimal("1e-12"))
+
+
+def measure(t: dict[str, Any], flows: list[Flow], rate: Decimal, dc: str) -> tuple[SaleLeaseback | None, list[Flow]]:
+    """Split the contractual flows into the financing and the lease. Returns (SaleLeaseback or None, lease flows)."""
+    s = facts(t)
+    if s is None:
+        return None, flows
+    comm, end = t["commencementDate"], add_days(t["endDate"], 1)
+    pr, fv, ca = D(s.get("proceeds")), D(s.get("fairValue")), D(s.get("carryingAmount"))
+    with localcontext(CTX):
+        if not s["isSale"]:
+            fin_flows = [Flow(f.date, f.at, f.amount, "financing", f.manual) for f in flows]
+            rp = D(s.get("repurchasePrice"))
+            if rp > 0:
+                fin_flows.append(Flow(t["endDate"], end, rp, "repurchase", False))
+            if sum((f.amount for f in fin_flows), ZERO) < pr:
+                raise ValueError("the payments and repurchase price add up to less than the proceeds, so this can't be a financing")
+            sl = SaleLeaseback(False, ca, fv, pr, pr, ZERO, _effective_rate(fin_flows, pr, comm, dc), fin_flows)
+            return sl, [Flow(f.date, f.at, ZERO, f.kind, f.manual) for f in flows]
+        total = _pv(flows, rate, comm, dc)
+        fin, pre = max(pr - fv, ZERO), max(fv - pr, ZERO)
+        if fin >= total:
+            raise ValueError("the price above fair value is more than the leaseback payments are worth: check the fair value")
+        share = fin / total if total else ZERO
+        fin_flows = [Flow(f.date, f.at, f.amount * share, "financing", f.manual) for f in flows] if fin else []
+        lease = [Flow(f.date, f.at, f.amount - f.amount * share, f.kind, f.manual) for f in flows]
+        sl = SaleLeaseback(True, ca, fv, pr, fin, pre, rate, fin_flows)
+        sl.rights = total - fin + pre
+        if sl.rights > fv:
+            raise ValueError("the leaseback is worth more than the asset's fair value: check the fair value, the payments or the rate")
+        sl.rou = ca * sl.rights / fv
+        sl.gain = (fv - ca) * (fv - sl.rights) / fv
+        return sl, lease
+
+
+def less_financing(sl: SaleLeaseback | None, flows: list[Flow]) -> list[Flow]:
+    """A later version's flows, less the financing fixed at commencement (by instant)."""
+    if sl is None or not sl.flows:
+        return flows
+    due: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for f in sl.flows:
+        if f.kind != "repurchase":
+            due[f.at] += f.amount
+    out = []
+    for f in flows:
+        take = min(due[f.at], f.amount) if f.amount > 0 else ZERO
+        due[f.at] -= take
+        out.append(Flow(f.date, f.at, f.amount - take, f.kind, f.manual))
+    return out
+
+
+def schedule(sl: SaleLeaseback, rows: list[dict[str, Any]], comm: str, dc: str, gain: Decimal) -> None:
+    """Adds the financing to each month: opening at commencement, interest, payments, closing (cumulative rounding).
+    `gain` is the commencement entry's balancing line, so the notes and the journal agree to the cent."""
+    if not rows:
+        return
+    with localcontext(CTX):
+        paid_cum = ZERO
+        closing = ZERO
+        for i, r in enumerate(rows):
+            mk = r["month"]
+            a = comm if i == 0 else f"{mk}-01"
+            b = f"{next_month_key(mk)}-01"
+            if i == len(rows) - 1:  # the last row takes whatever is still owed (a repurchase after the last month)
+                b = max(b, max((f.at for f in sl.flows), default=b))
+            paid = sum((f.amount for f in sl.flows if a < f.at <= b), ZERO)
+            add = r2(sl.balance(comm, comm, dc)) if i == 0 else ZERO
+            payments = r2(paid_cum + paid) - r2(paid_cum)
+            paid_cum += paid
+            opening = closing
+            closing = r2(sl.balance(b, comm, dc))
+            r["slbGain"] = s2(gain if i == 0 and month_key(comm) == mk else ZERO)
+            r["slbAdditions"] = s2(add)
+            r["slbPayments"] = s2(payments)
+            r["slbInterest"] = s2(closing - opening - add + payments)
+            r["slbClosing"] = s2(closing)
+
+
+def initial_lines(sl: SaleLeaseback, comm: str, L0: Decimal, R0: Decimal, prepaid: Decimal, idc: Decimal, restoration: Decimal) -> list[list[Any]]:
+    """The commencement entry. The gain is the balancing line, so cents from rounding land in it."""
+    paid_now = prepaid + sl.at_commencement(comm)
+    lines: list[list[Any]] = [
+        ["cash_payable", r2(sl.proceeds - paid_now), ZERO],
+        ["rou_cost", r2(R0), ZERO],
+        ["slb_asset", ZERO, r2(sl.carrying) if sl.is_sale else ZERO],
+        ["lease_liability", ZERO, r2(L0)],
+        ["slb_financing", ZERO, r2(sl.financing - sl.at_commencement(comm))],
+        ["idc_clearing", ZERO, r2(idc)],
+        ["restoration_provision", ZERO, r2(restoration)],
+    ]
+    if lines[0][1] < 0:
+        lines[0] = ["cash_payable", ZERO, -lines[0][1]]
+    bal = sum((x[1] - x[2] for x in lines), ZERO)
+    lines.append(["slb_gain", -bal if bal < 0 else ZERO, bal if bal > 0 else ZERO])
+    return lines
+
+
+__all__ = ["ROW_KEYS", "SaleLeaseback", "errors", "facts", "initial_lines", "less_financing", "measure", "schedule"]

@@ -34,7 +34,7 @@ ITEMS: dict[str, tuple[str, str, str]] = {
     "sublease_income": ("Income from subleasing", "53(f)", ""),
     "total_cash_outflow": ("Total cash outflow for leases", "53(g)", "cash"),
     "rou_additions": ("Additions to right-of-use assets", "53(h)", "rou"),
-    "sale_leaseback_gains": ("Gains or losses on sale and leaseback", "53(i)", ""),
+    "sale_leaseback_gains": ("Gains or losses on sale and leaseback", "53(i)", "slb"),
     "rou_carrying_by_class": ("Carrying amount of right-of-use assets by class", "53(j)", "rou"),
     "maturity_analysis": ("Maturity analysis of lease liabilities", "58", "maturity"),
     "short_term_commitments": ("Short-term lease commitments", "55", "commitments"),
@@ -116,6 +116,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
         liab["opening"] += bal_at(rows, before, "liabClosing")
         liab["closing"] += bal_at(rows, end, "liabClosing")
         liab["current"] += current_portion(rows, end)
+        liab["slbClosing"] += bal_at(rows, end, "slbClosing")
         for r in rows:
             if not start <= r["month"] <= end:
                 continue
@@ -126,6 +127,8 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
                 liab[k] += _d(r.get(k))
             liab["modifications"] += _d(r.get("remeasurement")) - _d(r.get("derecognised"))
             pl["gainLoss"] += _d(r.get("gainLoss"))
+            pl["slbGain"] += _d(r.get("slbGain"))
+            pl["slbInterest"] += _d(r.get("slbInterest"))
             pl["contingent"] += _d(r.get("contingentRent"))
             if _d(r.get("additions")) and lz["rate"] is not None:
                 rates.append((lz["rate"], _d(r.get("additions"))))
@@ -201,6 +204,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         _row("Short-term lease expense", now["pl"]["short_term"], before["pl"]["short_term"]),
         _row("Low-value lease expense", now["pl"]["low_value"], before["pl"]["low_value"]),
         _row("(Gain) or loss on modifications and early ends", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"]),
+        *slb_pl(now, before),
         _row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED),
         _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
     ]
@@ -317,12 +321,18 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         ], "tables": []},
         {"id": "judgements", "title": "Future cash outflows not in the liability", "refs": "IFRS 16.59(b)", "text": judgements, "tables": []},
     ]
+    slb_note = sale_leaseback_note(leases, prior_from, end_date, currency)
+    if slb_note:
+        notes.insert(4, slb_note)
     if applies18 and x18 and x18["firstYear"]:
         notes.append(transition18(x18, prior_end, db, before, cb))
     have = {n["id"] for n in notes}
     checklist = []
     for it in items:
         lbl, ref, where = ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
+        if where == "slb" and not slb_note:
+            checklist.append({"item": it, "label": lbl, "refs": f"IFRS 16.{ref}", "status": "included", "note": "No sale and leaseback in either year"})
+            continue
         checklist.append({
             "item": it, "label": lbl, "refs": f"IFRS 16.{ref}" if ref else "",
             "status": "included" if where in have else "manual",
@@ -383,6 +393,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             "exempt": exempt, "rows": sorted(b.rows or [], key=lambda r: r["month"]), "expense": dict(expense), "paid": dict(paid),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
+            "slb": ((b.segments or [{}])[0] or {}).get("slb"),
             "classification": getattr(b, "classification", None),
         })
     from komputy_workers.leases.sme import SMES, framework_of
@@ -510,6 +521,46 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
 ACTIVITY18 = ifrs18.ACTIVITY
 
 
+def slb_pl(now: dict, before: dict, both: bool = False) -> list[Any]:
+    """53(i): the gain or loss on sale and leaseback; with it, interest on the buyer's financing (IFRS 9, not a lease).
+    Rows only appear in a year that has them; with both=True the list is always [gain row | None, interest row | None]."""
+    g = (-now["pl"]["slbGain"], -before["pl"]["slbGain"])
+    i = (now["pl"]["slbInterest"], before["pl"]["slbInterest"])
+    rows = [_row("(Gain) or loss on sale and leaseback", *g) if any(g) else None,
+            _row("Interest on sale and leaseback financing", *i) if any(i) else None]
+    return rows if both else [r for r in rows if r is not None]
+
+
+def sale_leaseback_note(leases: list[dict], since: str, end_date: str, currency: str) -> dict | None:
+    """IFRS 16.59(d) and B52, with 53(i): each sale and leaseback that started in the two years or still owes financing."""
+    text: list[str] = []
+    for lz in leases:
+        s, comm = lz.get("slb"), lz.get("commencement") or ""
+        if not s or comm > end_date:
+            continue
+        owed = bal_at(lz["rows"], end_date[:7], "slbClosing")
+        if comm[:7] < since and not owed:
+            continue
+        cur = lambda k, s=s: f"{currency} {m2(_d(s.get(k)))}"  # noqa: E731
+        if s.get("isSale"):
+            line = (f"{lz['name']}: sold on {comm} for {cur('proceeds')} (fair value {cur('fairValue')}, carrying amount {cur('carryingAmount')}) and leased back. "
+                    f"The right-of-use asset is {cur('rou')}, the part of the carrying amount the leaseback keeps (IFRS 16.100(a)), and the gain on the rights transferred to the buyer is {cur('gain')}.")
+            if _d(s.get("financing")):
+                line += (f" The price was {cur('financing')} above fair value: that is financing from the buyer, repaid out of the rent (IFRS 16.101(b)). "
+                         f"It stood at {currency} {m2(owed)} at {end_date}.")
+            if _d(s.get("prepayment")):
+                line += f" The price was {cur('prepayment')} below fair value: that is rent paid in advance and is part of the right-of-use asset (IFRS 16.101(a))."
+        else:
+            line = (f"{lz['name']}: transferred on {comm} for {cur('proceeds')} and leased back, but the transfer is not a sale under IFRS 15. "
+                    "The asset stays in property, plant and equipment and the proceeds are a financial liability at amortised cost (IFRS 16.103; IFRS 9), "
+                    f"repaid by the rent at an effective rate of {_d(s.get('rate')) * 100:.2f}%. It stood at {currency} {m2(owed)} at {end_date}.")
+        text.append(line)
+    if not text:
+        return None
+    text.append("Payments that repay the buyer's financing are not lease payments: they are excluded from the lease liability, its maturity analysis and the cash outflow for leases.")
+    return {"id": "slb", "title": "Sale and leaseback transactions", "refs": "IFRS 16.53(i), 59(d), 98-103, B52", "text": text, "tables": []}
+
+
 def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, before: dict) -> list[dict]:
     """IFRS 18: lease income and expenses grouped by statement of profit or loss category, with a total per category.
     The categories come from the rulebook's ifrs18_presentation provision."""
@@ -522,6 +573,7 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
         ("short_term", [_row("Short-term lease expense", *st)], st),
         ("low_value", [_row("Low-value lease expense", *lv)], lv),
         ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),
+        *[(k, [r], (_d(r["values"][0]), _d(r["values"][1]))) for k, r in zip(("gainLoss", "interest"), slb_pl(now, before, both=True), strict=True) if r is not None],
         ("variable", [_row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED)], None),
         ("interest", [_row("Interest on lease liabilities", *intr)], intr),
     ]
