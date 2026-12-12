@@ -207,8 +207,13 @@ def pending_of(vs: list[Any]) -> Any:
     return next((v for v in vs if v.status in PENDING), None)
 
 
+def exemption_of(a: dict[str, Any] | None) -> str:
+    """none | short_term | low_value. Drafts saved by the lease form before December 2026 wrote short-term / low-value."""
+    return str((a or {}).get("exemption") or "none").replace("-", "_")
+
+
 def is_exempt(v: Any) -> bool:
-    return bool(v) and (v.assessment.get("exemption") or "none") not in ("none", None)
+    return bool(v) and exemption_of(v.assessment) != "none"
 
 
 def segment_inputs(versions: list[Any]) -> list[dict[str, Any]]:
@@ -250,6 +255,51 @@ async def short_term_errors(conn: AsyncConnection, cd: str, ed: str, a: dict[str
     if not p.get("purchaseOptionAllowed") and (a.get("purchaseOption") or {}).get("exists"):
         return {"exemption": "A lease with a purchase option can't be short-term (IFRS 16 Appendix A)."}
     return {}
+
+
+CLASS_NAMES = {"property": "a building or office", "land": "land", "vehicles": "a vehicle", "equipment": "equipment", "it": "IT equipment"}
+
+
+def _to_functional(amount: Decimal, currency: str, functional: str, rates: dict[str, dict[str, tuple[Decimal, Decimal]]], month: str) -> Decimal | None:
+    """At the closing rate of `month`, or the latest month before it with one. None when no rate is held."""
+    if currency == functional:
+        return amount
+    held = [m for m in (rates.get(currency) or {}) if m <= month]
+    return amount * rates[currency][max(held)][0] if held else None
+
+
+def low_value_issue(p: dict[str, Any], asset_class: str, value_new: Any, currency: str, functional: str,
+                    rates: dict[str, dict[str, tuple[Decimal, Decimal]]], month: str) -> str | None:
+    """IFRS 16.B3-B8 and BC100, as the rulebook in force at commencement states them: classes that are never low value,
+    and the value of the asset when new against the reference amount. The value is compared only when both currencies
+    can be brought into the functional currency."""
+    if asset_class in (p.get("neverLowValueClasses") or []):
+        return (f"{CLASS_NAMES.get(asset_class, asset_class).capitalize()} is never a low-value asset (IFRS 16.B6 and BC100): "
+                "choose No, or Short if it runs 12 months or less.")
+    try:
+        value = D(str(value_new).replace(",", "")) if str(value_new or "").strip() else None
+    except (InvalidOperation, ValueError, UserFacingError):
+        return "Enter the value of the asset when new as a number."
+    if value is None:
+        return None
+    ref, ref_cur = D(p.get("referenceAmount") or "0"), str(p.get("referenceCurrency") or functional).upper()
+    v_f, r_f = _to_functional(value, currency, functional, rates, month), _to_functional(ref, ref_cur, functional, rates, month)
+    if v_f is None or r_f is None or r_f <= 0 or v_f <= r_f:
+        return None
+    return (f"New, this asset is worth {value:,.2f} {currency}, more than the {ref:,.0f} {ref_cur} the rulebook takes as "
+            "low value (IFRS 16.BC100). Record it as a normal lease.")
+
+
+async def low_value_errors(conn: AsyncConnection, tenant_id: str, cd: str, asset_class: str, currency: str, a: dict[str, Any]) -> dict[str, str]:
+    from komputy_workers.leases import fx
+    from komputy_workers.leases.rules import params
+
+    p = await params(conn, "low_value_exemption", cd)
+    ent = await entity_of(conn, tenant_id)
+    functional = (ent.currency if ent else "") or currency
+    fxv = in_force(await setup_versions(conn, tenant_id, "fx"), cd)
+    msg = low_value_issue(p, asset_class, a.get("valueWhenNew"), currency, functional, fx.rates_of(fxv.data if fxv else None), cd[:7])
+    return {"exemption": msg} if msg else {}
 
 
 async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[Any]) -> dict[str, str]:
@@ -322,8 +372,10 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["exemption"] = "Answer this question."
         if exempt and not (a.get("exemptionRationale") or "").strip():
             e["exemptionRationale"] = "Explain why the exemption applies."
-        if a.get("exemption") == "short_term" and is_iso_date(cd) and is_iso_date(ed):
+        if exemption_of(a) == "short_term" and is_iso_date(cd) and is_iso_date(ed):
             e.update(await short_term_errors(conn, cd, ed, a))  # pyright: ignore[reportArgumentType]
+        if exemption_of(a) == "low_value" and is_iso_date(cd):
+            e.update(await low_value_errors(conn, lease.tenant_id, cd, lease.asset_class, (lease.currency or "").upper(), a))  # pyright: ignore[reportArgumentType]
         for i, o in enumerate(a.get("options") or []):
             if o.get("reasonablyCertain") is None:
                 e[f"option{i}"] = "Say whether this option is reasonably certain."

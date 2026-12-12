@@ -385,7 +385,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         versions[v.lease_id].append(v)
     indexed_versions = set((await conn.execute(select(pt.c.version_id).where(pt.c.tenant_id == tenant_id, pt.c.kind == "index_linked"))).scalars())
     from komputy_workers.leases import fx
-    from komputy_workers.leases.common import in_force, setup_versions
+    from komputy_workers.leases.common import exemption_of, in_force, setup_versions
 
     functional = entity.currency if entity else ""
     fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
@@ -408,7 +408,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         first, last = vs[0], vs[-1]
         a = first.assessment or {}
         treatment = getattr(b, "treatment", None) or ("expensed" if b.exempt else "capitalised")
-        exempt = ("operating" if treatment.startswith("operating") else a.get("exemption") or "short_term") if b.exempt else None
+        ex = exemption_of(a)
+        exempt = ("operating" if treatment.startswith("operating") else ex if ex != "none" else "short_term") if b.exempt else None
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
         slb_gain: dict[str, Decimal] = defaultdict(lambda: D0)
         if exempt:

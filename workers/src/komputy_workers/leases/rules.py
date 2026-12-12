@@ -15,6 +15,7 @@ from komputy_workers.runtime.db import metadata
 TABLES = ("ifrs_rules", "ifrs_rule_uploads")
 DEFAULTS: dict[str, dict[str, Any]] = {
     "short_term_exemption": {"maxTermMonths": 12, "purchaseOptionAllowed": False},
+    "low_value_exemption": {"referenceAmount": "5000", "referenceCurrency": "USD", "neverLowValueClasses": ["property", "land", "vehicles"]},
 }
 
 
