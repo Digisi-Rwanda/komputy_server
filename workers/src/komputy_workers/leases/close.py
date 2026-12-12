@@ -116,9 +116,16 @@ async def build_batch_lines(conn: Any, tenant_id: str, key: str, fx_balances: di
 
 
 async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: str) -> int:
-    """C:394-442: scheduled payments this month become 'late' rows until an AP/bank file is matched."""
+    """C:394-442: scheduled payments this month become 'late' rows until an AP/bank file is matched.
+
+    A lease in another currency also carries the payment in the functional currency at the month's average rate, so a
+    bank line in either currency can match it (IAS 21.22: the rate on the day, for which the average is a proxy).
+    """
     start, end = f"{period}-01", month_end(period)
+    functional, currency_of, rates = await fx_context(conn, tenant_id, period)
     ct, lt, bt, vt = table("lease_counterparties"), table("leases"), table("lease_books"), table("lease_versions")
+    if "expected_functional" not in table("lease_actual_payments").c:  # columns from migration 0018
+        await conn.run_sync(lambda c: metadata.reflect(c, only=["lease_actual_payments"], extend_existing=True))
     pt = table("lease_actual_payments")
     names = dict((await conn.execute(select(ct.c.id, ct.c.name).where(ct.c.tenant_id == tenant_id))).all())
     n = 0
@@ -136,8 +143,12 @@ async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: st
         ).first()
         if last is None or last.event == "termination":
             continue
+        c = currency_of.get(lease.id)
+        foreign = bool(c and functional and c != functional)
+        avg = (rates.get(c, {}).get(period) or (None, None))[1] if foreign else None
         for i, f in enumerate(build_cash_flows(last.terms)):
             if start <= f.date <= end and f.amount:
+                fx_cols = {"currency": c, "expected_functional": (f.amount * avg).quantize(Decimal("0.01")) if avg else None} if foreign else {}
                 await conn.execute(
                     pt.insert().values(
                         id=new_id(),
@@ -150,6 +161,7 @@ async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: st
                         lease_id=lease.id,
                         expected=f.amount,
                         match="late",
+                        **fx_cols,
                     )
                 )
                 n += 1

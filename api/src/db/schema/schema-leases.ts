@@ -274,6 +274,11 @@ export const leaseActualPayments = pgTable(
     reference: text("reference").notNull(),
     leaseId: varchar("lease_id", { length: 26 }),
     expected: money("expected"),
+    /** A lease in another currency: its currency, and the expected payment in the functional currency at the month's average rate. */
+    currency: varchar("currency", { length: 3 }),
+    expectedFunctional: money("expected_functional"),
+    /** The currency the bank line was in (the file's currency column, else the one its amount matched). */
+    paidIn: varchar("paid_in", { length: 3 }),
     match: varchar("match", { length: 16 }).notNull(),
     resolution: varchar("resolution", { length: 16 }),
     resolutionNote: text("resolution_note"),

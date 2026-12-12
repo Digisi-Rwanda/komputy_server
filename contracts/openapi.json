@@ -27507,6 +27507,19 @@
                                 "type": "string",
                                 "pattern": "^-?\\d+(\\.\\d+)?$"
                               },
+                              "currency": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "expectedFunctional": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^-?\\d+(\\.\\d+)?$"
+                              },
+                              "paidIn": {
+                                "nullable": true,
+                                "type": "string"
+                              },
                               "match": {
                                 "type": "string"
                               },
@@ -27532,6 +27545,9 @@
                               "leaseId",
                               "leaseCode",
                               "expected",
+                              "currency",
+                              "expectedFunctional",
+                              "paidIn",
                               "match",
                               "resolution",
                               "resolutionNote",

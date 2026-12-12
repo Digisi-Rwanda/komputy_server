@@ -63,15 +63,18 @@ export class LeasesCloseService {
       const c = await this.close(tx, t, key);
       const b = await this.batch(tx, t, c?.batchId ?? null);
       const pays = c ? await rows<Record<string, string | null>>(tx, sql`
-        select p.id, p.date::text as date, p.vendor, p.amount::text as amount, p.reference, p.lease_id, l.code as lease_code, p.expected::text as expected, p.match, p.resolution, p.resolution_note, p.resolved_by
+        select p.id, p.date::text as date, p.vendor, p.amount::text as amount, p.reference, p.lease_id, l.code as lease_code, p.expected::text as expected, p.currency, p.expected_functional::text as expected_functional, p.paid_in, p.match, p.resolution, p.resolution_note, p.resolved_by
         from ${leaseActualPayments} p left join ${leases} l on l.id = p.lease_id where p.close_id = ${c.id} and p.tenant_id = ${t} order by p.date`) : [];
       const steps = (c?.steps as Step[]) ?? initialSteps();
       const issues: Record<string, { errors: string[]; warnings: string[] }> = {};
       if (c) for (const s of steps) issues[s.id] = s.status === "locked" ? { errors: [], warnings: [] } : await this.stepIssues(tx, t, c, s.id);
       return {
         period: key, periodStatus: p.status, started: !!c, startedBy: c?.startedBy ?? null, startedAt: iso(c?.startedAt), steps, batchId: b?.id ?? null, batchCode: b?.code ?? null, batchStatus: b?.status ?? null,
-        payments: pays.map((x) => ({ id: x.id!, date: x.date!, vendor: x.vendor!, amount: x.amount!, reference: x.reference!, leaseId: x.lease_id, leaseCode: x.lease_code, expected: x.expected, match: x.match!, resolution: x.resolution, resolutionNote: x.resolution_note, resolvedBy: x.resolved_by })),
-        paymentsTotal: c ? (await rows<{ s: string }>(tx, sql`select coalesce(sum(amount), 0)::text as s from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t}`))[0].s : "0",
+        payments: pays.map((x) => ({ id: x.id!, date: x.date!, vendor: x.vendor!, amount: x.amount!, reference: x.reference!, leaseId: x.lease_id, leaseCode: x.lease_code, expected: x.expected, currency: x.currency, expectedFunctional: x.expected_functional, paidIn: x.paid_in, match: x.match!, resolution: x.resolution, resolutionNote: x.resolution_note, resolvedBy: x.resolved_by })),
+        paymentsTotal: c ? (await rows<{ s: string }>(tx, sql`
+          select round(coalesce(sum(case when currency is not null and paid_in = currency and expected_functional is not null and expected <> 0
+                                     then amount * expected_functional / expected else amount end), 0), 2)::text as s
+          from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t}`))[0].s : "0",
         issues, reconciliations: c ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
       };
     });
@@ -270,18 +273,24 @@ export class LeasesCloseService {
     });
   }
 
-  /** AP/bank lines (date, vendor, amount, reference): auto-match vendor ±10 days; amount compare in Postgres. Re-uploads are idempotent by reference. */
+  /**
+   * AP/bank lines (date, vendor, amount, reference, optional currency): auto-match vendor ±10 days; amount compare in Postgres.
+   * Re-uploads are idempotent by reference. A lease in another currency matches its own currency exactly, or the functional
+   * currency within FX_TOLERANCE of the amount at the month's average rate (the bank's rate on the day differs).
+   */
   uploadPayments(u: SessionUser, key: string, csv: string) {
     need.prepare(u);
     const t = tid(u);
     const all = parseCsv(csv);
     const head = (all[0] ?? []).map((h) => h.trim().toLowerCase());
     for (const col of ["date", "vendor", "amount", "reference"]) if (!head.includes(col)) throw leaseInvalid(`The payments file needs a '${col}' column.`);
+    const FX_TOLERANCE = "0.02";
     const recs = all.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? "").trim()])));
     return this.tx.run(async (tx) => {
       const c = await this.close(tx, t, key);
       if (!c) throw leaseInvalid("Start the close first.");
       const seen = new Set((await tenantScoped(tx, leaseActualPayments, t).select(eq(leaseActualPayments.closeId, c.id))).map((p) => p.reference));
+      const home = (await entityOf(tx, t))?.currency ?? "";
       let matched = 0, added = 0;
       for (const r of recs) {
         const ref = r.reference;
@@ -289,15 +298,30 @@ export class LeasesCloseService {
         if (!isIsoDate(r.date)) throw leaseInvalid(`Payment ${ref}: date must be YYYY-MM-DD.`);
         const amt = r.amount.replace(/,/g, "").trim() || "0";
         if (!/^-?\d+(\.\d+)?$/.test(amt)) throw leaseInvalid(`Payment ${ref}: “${r.amount}” isn't a number.`);
+        const cur = (r.currency ?? "").toUpperCase();
+        if (cur && !/^[A-Z]{3}$/.test(cur)) throw leaseInvalid(`Payment ${ref}: “${r.currency}” isn't a three-letter currency code.`);
+        // own: the lease's own currency (the functional one for a domestic lease); fn: the functional currency for a foreign lease
         const hit = await rows<{ id: string }>(tx, sql`
-          update ${leaseActualPayments} set amount = ${amt}::numeric, reference = ${ref}, date = ${r.date}::date,
-            match = case when abs(${amt}::numeric - coalesce(expected, 0)) < 0.01 then 'matched' else 'different' end
-          where id = (select id from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t} and match = 'late'
-                      and lower(vendor) = lower(${r.vendor}) and abs(date - ${r.date}::date) <= 10 order by date limit 1)
-          returning id`);
+          with p as (select id, expected, expected_functional, coalesce(currency, ${home}) as own from ${leaseActualPayments}
+                     where close_id = ${c.id} and tenant_id = ${t} and match = 'late'
+                       and lower(vendor) = lower(${r.vendor}) and abs(date - ${r.date}::date) <= 10 order by date limit 1),
+          k as (select id,
+                  (${cur} = '' or ${cur} = own) and abs(${amt}::numeric - coalesce(expected, 0)) < 0.01 as own_ok,
+                  expected_functional is not null and (${cur} = '' or ${cur} = ${home})
+                    and abs(${amt}::numeric - expected_functional) <= abs(expected_functional) * ${FX_TOLERANCE}::numeric as fn_ok,
+                  case when ${cur} <> '' then ${cur}
+                       when expected_functional is null then own
+                       when abs(${amt}::numeric - coalesce(expected, 0)) <= abs(${amt}::numeric - expected_functional) then own
+                       else ${home} end as paid_in
+                from p)
+          update ${leaseActualPayments} a set amount = ${amt}::numeric, reference = ${ref}, date = ${r.date}::date,
+            paid_in = case when k.own_ok then k.paid_in when k.fn_ok then ${home} else k.paid_in end,
+            match = case when k.own_ok or k.fn_ok then 'matched' else 'different' end
+          from k where a.id = k.id
+          returning a.id`);
         if (hit.length) matched++;
         else {
-          await tenantScoped(tx, leaseActualPayments, t).insert({ id: newId(), closeId: c.id, date: r.date, vendor: r.vendor, amount: amt, reference: ref, match: "unmatched" });
+          await tenantScoped(tx, leaseActualPayments, t).insert({ id: newId(), closeId: c.id, date: r.date, vendor: r.vendor, amount: amt, reference: ref, match: "unmatched", paidIn: cur || home || null });
           added++;
         }
         seen.add(ref);
@@ -315,7 +339,7 @@ export class LeasesCloseService {
       const c = await this.close(tx, t, key);
       if (!c) throw leaseInvalid("Start the close first.");
       const done = await rows<{ id: string }>(tx, sql`
-        update ${leaseActualPayments} set amount = coalesce(expected, amount), match = 'matched', resolution_note = ${note || "Confirmed paid as scheduled"}, resolved_by = ${u.id}
+        update ${leaseActualPayments} set amount = coalesce(expected, amount), paid_in = currency, match = 'matched', resolution_note = ${note || "Confirmed paid as scheduled"}, resolved_by = ${u.id}
         where close_id = ${c.id} and tenant_id = ${t} and match = 'late' and resolution is null returning id`);
       await audit(tx, this.audit, "close.confirm_scheduled", "leases.close", key, { payments: done.length });
       return { confirmed: done.length };
