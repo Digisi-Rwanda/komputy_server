@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 
 from komputy_workers.contracts import LeasesReportPayload
+from komputy_workers.leases import disclosures
 from komputy_workers.leases.close import books_of, posted_of
 from komputy_workers.leases.common import invalid, new_id
 from komputy_workers.leases.domain.dates import month_end
@@ -26,6 +27,7 @@ from komputy_workers.runtime.storage import put_bytes
 
 D0 = Decimal("0")
 UI_STATUS = {"draft": "draft", "returned": "draft", "in_review": "submitted", "approved": "approved"}
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PARAGRAPHS = ["53(a)", "53(b)", "53(c)", "53(e)", "53(g)", "54", "55", "56", "57", "58"]
 
 
@@ -84,8 +86,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
         if b and approved:
             tot["liability"] += liab
             tot["rou"] += rou
-            fut = rows.get(next12)
-            current = liab - (_d(fut["liabClosing"]) if fut else D0)
+            current = disclosures.current_portion([rows[m] for m in sorted(rows)], key)
             tot["current"] += current
             by_class[lz.asset_class] += liab
             rou_class[lz.asset_class][0] += rou
@@ -305,15 +306,23 @@ async def report(payload: LeasesReportPayload, ctx: JobContext) -> dict:
             if not payload.period:
                 raise invalid("Choose a period.")
             return {"fileId": None, "data": {"reconciliations": await reconciliations(conn, tid, payload.period)}}
-        pf = await portfolio(conn, tid, payload.period)
-        if kind == "portfolio":
-            return {"fileId": None, "data": pf}
-    buf = io.StringIO()
-    csv.writer(buf).writerows(report_csv(kind, pf))
-    raw = buf.getvalue().encode()
-    file_id, name = payload.fileId or new_id(), f"leases-{kind.replace('_', '-')}-{pf['period']}.csv"
+        if kind in ("notes", "disclosure"):
+            pack = await disclosures.notes(conn, tid, payload.period)
+            if kind == "notes":
+                return {"fileId": None, "data": pack}
+        else:
+            pf = await portfolio(conn, tid, payload.period)
+            if kind == "portfolio":
+                return {"fileId": None, "data": pf}
+    if kind == "disclosure":  # the IFRS 16 notes as a workbook
+        raw, period, ext, ctype = disclosures.workbook(pack), pack["period"], "xlsx", XLSX
+    else:
+        buf = io.StringIO()
+        csv.writer(buf).writerows(report_csv(kind, pf))
+        raw, period, ext, ctype = buf.getvalue().encode(), pf["period"], "csv", "text/csv"
+    file_id, name = payload.fileId or new_id(), f"leases-{kind.replace('_', '-')}-{period}.{ext}"
     key = f"t/{tid}/leases-report/{file_id}/{name}"
-    await put_bytes(key, raw, "text/csv")  # shortcut: CSV pack, switch to xlsx if the web asks for a workbook
+    await put_bytes(key, raw, ctype)
     async with tenant_tx(tid) as conn:
         await conn.execute(
             table("files")
@@ -324,12 +333,12 @@ async def report(payload: LeasesReportPayload, ctx: JobContext) -> dict:
                 purpose="leases-report",
                 key=key,
                 filename=name,
-                content_type="text/csv",
+                content_type=ctype,
                 size=len(raw),
                 sha256=hashlib.sha256(raw).hexdigest(),
                 status="uploaded",
                 created_by=payload.requestedBy,
             )
         )
-    await publish(tid, "leases.report.ready", {"fileId": file_id, "kind": kind, "period": pf["period"]})
+    await publish(tid, "leases.report.ready", {"fileId": file_id, "kind": kind, "period": period})
     return {"fileId": file_id, "data": None}

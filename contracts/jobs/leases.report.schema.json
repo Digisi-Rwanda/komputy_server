@@ -20,7 +20,8 @@
           "roll_forward",
           "maturity",
           "current_split",
-          "disclosure"
+          "disclosure",
+          "notes"
         ]
       },
       "period": {

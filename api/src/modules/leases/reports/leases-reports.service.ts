@@ -23,7 +23,7 @@ const KINDS: { kind: (typeof REPORT_KINDS)[number]; label: string; description: 
   { kind: "roll_forward", label: "Roll forward", description: "Opening to closing liability and ROU asset with additions, interest, payments and modifications." },
   { kind: "maturity", label: "Maturity analysis", description: "Undiscounted payments by time band (IFRS 16.58)." },
   { kind: "current_split", label: "Current / non current", description: "Liability split due within and after 12 months." },
-  { kind: "disclosure", label: "Disclosure pack", description: "IFRS 16 paragraphs 53 to 58 for the financial year to date." },
+  { kind: "disclosure", label: "IFRS 16 notes (Excel)", description: "The lease notes for the financial statements with comparatives: policy, right-of-use assets, liabilities, profit or loss, cash, maturity and commitments." },
   { kind: "close_checklist", label: "Close checklist", description: "The period's close steps with who completed each, when, and their notes." },
 ];
 const STEP_LABEL: Record<string, string> = { cutoff: "Cut off", rates: "Rates", events: "Lease events", generate: "Generate journals", matching: "Payment matching", reconcile: "Reconcile", approve: "Approve journals", post: "Post to GL" };
@@ -51,6 +51,12 @@ export class LeasesReportsService {
   async portfolio(u: SessionUser, period?: string) {
     const r = await this.py.run("leases.report", { tenantId: tid(u), reportKind: "portfolio", period: period ?? null, leaseId: null, requestedBy: u.id });
     return r.data as never; // shape checked by PortfolioOut
+  }
+
+  /** The IFRS 16 notes, on screen (the Excel download is the "disclosure" report). */
+  async notes(u: SessionUser, period?: string) {
+    const r = await this.py.run("leases.report", { tenantId: tid(u), reportKind: "notes", period: period ?? null, leaseId: null, requestedBy: u.id });
+    return r.data as never; // shape checked by NotesOut
   }
 
   request(u: SessionUser, kind: (typeof REPORT_KINDS)[number], period: string) {

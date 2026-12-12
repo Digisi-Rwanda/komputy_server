@@ -4,6 +4,14 @@ import { decimal, dto } from "@/core/http/dto";
 
 export const REPORT_KINDS = ["roll_forward", "maturity", "current_split", "disclosure", "close_checklist"] as const;
 export class ReportDto extends dto(z.object({ kind: z.enum(REPORT_KINDS), period: z.string().max(7) })) {}
+const NoteTable = z.object({ title: z.string().optional(), columns: z.array(z.string()), rows: z.array(z.object({ label: z.string(), values: z.array(z.string()), kind: z.string().optional() })) });
+/** IFRS 16 notes for the financial year to a month (worker leases/disclosures.py). */
+export const NotesOut = z.object({
+  period: z.string(), periodEnd: z.string(), fyFrom: z.string(), priorPeriodEnd: z.string(), currency: z.string(), leases: z.number(), exemptLeases: z.number(),
+  warnings: z.array(z.string()),
+  notes: z.array(z.object({ id: z.string(), title: z.string(), refs: z.string(), text: z.array(z.string()), tables: z.array(NoteTable) })),
+  checklist: z.array(z.object({ item: z.string(), label: z.string(), refs: z.string(), status: z.enum(["included", "manual"]), note: z.string() })),
+});
 export class PortfolioQueryDto extends dto(z.object({ period: z.string().regex(/^\d{4}-\d{2}$/).optional() })) {}
 /** workers/leases/reports.py portfolio(): every amount is a 2dp decimal string. */
 const PortfolioRow = z.looseObject({

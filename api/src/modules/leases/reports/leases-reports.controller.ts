@@ -2,7 +2,7 @@ import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
 import { CurrentUser } from "@/core/auth/decorators";
 import type { SessionUser } from "@/core/http/context";
 import { Route } from "@/core/http/route";
-import { KindsOut, PortfolioOut, PortfolioQueryDto, QueuedOut, ReportDto, ReportsOut, UrlOut } from "./leases-reports.dto";
+import { KindsOut, NotesOut, PortfolioOut, PortfolioQueryDto, QueuedOut, ReportDto, ReportsOut, UrlOut } from "./leases-reports.dto";
 import { LeasesReportsService } from "./leases-reports.service";
 
 /** /api/leases/reports (owner: N3). Every handler uses @Route({...}). */
@@ -17,6 +17,10 @@ export class LeasesReportsController {
   @Get("portfolio")
   @Route({ auth: "user", permission: "leases.view", out: PortfolioOut })
   portfolio(@Query() q: PortfolioQueryDto, @CurrentUser() u: SessionUser) { return this.svc.portfolio(u, q.period); }
+
+  @Get("notes")
+  @Route({ auth: "user", permission: "leases.view", out: NotesOut })
+  notes(@Query() q: PortfolioQueryDto, @CurrentUser() u: SessionUser) { return this.svc.notes(u, q.period); }
 
   @Get()
   @Route({ auth: "user", permission: "leases.view", out: ReportsOut })

@@ -264,7 +264,7 @@ class LeasesIntakeParseResult(BaseModel):
 class LeasesReportPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tenantId: Annotated[str, StringConstraints(min_length=1, max_length=64)]
-    reportKind: Literal["portfolio", "lease_schedule", "reconciliation", "roll_forward", "maturity", "current_split", "disclosure"]
+    reportKind: Literal["portfolio", "lease_schedule", "reconciliation", "roll_forward", "maturity", "current_split", "disclosure", "notes"]
     period: Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}$")] | None
     leaseId: str | None
     requestedBy: str | None

@@ -1,0 +1,413 @@
+"""IFRS 16 disclosure notes (lessee): the notes a company puts in its financial statements, built from the same monthly
+schedules as the journals, for the financial year to the reporting month with the year before as comparative.
+
+`build` is pure (tested); `notes` loads the data. Amounts Komputy doesn't record (variable payments outside the liability,
+sublease income, sale and leaseback) are listed as such, never shown as nil. Which items a complete pack needs comes from
+the IFRS rulebook in force (rule "disclosures"), so an approved amendment to the disclosure list changes the checklist.
+"""
+
+import io
+from collections import defaultdict
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+
+from komputy_workers.leases.domain.dates import month_end
+
+D0 = Decimal("0")
+NOT_RECORDED = "Not recorded in Komputy"
+CLASS_LABEL = {
+    "property": "Property", "land": "Land", "buildings": "Buildings", "vehicles": "Vehicles", "equipment": "Equipment",
+    "it_equipment": "IT equipment", "machinery": "Machinery", "other": "Other",
+}
+BANDS = [("Within 1 year", 12), ("1 to 2 years", 24), ("2 to 3 years", 36), ("3 to 4 years", 48), ("4 to 5 years", 60), ("After 5 years", 10**6)]
+
+# Rulebook disclosure items -> where the pack answers them ("" = Komputy can't compute it).
+ITEMS: dict[str, tuple[str, str, str]] = {
+    "depreciation_by_class": ("Depreciation of right-of-use assets by class", "53(a)", "rou"),
+    "interest_expense": ("Interest on lease liabilities", "53(b)", "pl"),
+    "short_term_expense": ("Short-term lease expense", "53(c)", "pl"),
+    "low_value_expense": ("Low-value lease expense", "53(d)", "pl"),
+    "variable_expense": ("Variable lease payments not in the liability", "53(e)", ""),
+    "sublease_income": ("Income from subleasing", "53(f)", ""),
+    "total_cash_outflow": ("Total cash outflow for leases", "53(g)", "cash"),
+    "rou_additions": ("Additions to right-of-use assets", "53(h)", "rou"),
+    "sale_leaseback_gains": ("Gains or losses on sale and leaseback", "53(i)", ""),
+    "rou_carrying_by_class": ("Carrying amount of right-of-use assets by class", "53(j)", "rou"),
+    "maturity_analysis": ("Maturity analysis of lease liabilities", "58", "maturity"),
+    "short_term_commitments": ("Short-term lease commitments", "55", "commitments"),
+    "exemption_policy": ("Use of the short-term and low-value exemptions", "60", "policy"),
+}
+
+
+def _d(v: Any) -> Decimal:
+    try:
+        return Decimal(str(v)) if v not in (None, "") else D0
+    except Exception:
+        return D0
+
+
+def m2(v: Decimal) -> str:
+    return f"{v.quantize(Decimal('0.01')):.2f}"
+
+
+def add_months(key: str, n: int) -> str:
+    y, m = int(key[:4]), int(key[5:7]) + n
+    y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
+    return f"{y:04d}-{m:02d}"
+
+
+def months_apart(a: str, b: str) -> int:
+    return (int(b[:4]) - int(a[:4])) * 12 + int(b[5:7]) - int(a[5:7])
+
+
+def fy_first(key: str, fy_start: int) -> str:
+    return f"{int(key[:4]) - (1 if int(key[5:7]) < fy_start else 0):04d}-{fy_start:02d}"
+
+
+def bal_at(rows: list[dict], month: str, field: str) -> Decimal:
+    """The closing balance at the end of `month`: the last row on or before it (0 before the lease starts)."""
+    v = D0
+    for r in rows:
+        if r["month"] <= month:
+            v = _d(r.get(field))
+        else:
+            break
+    return v
+
+
+def current_portion(rows: list[dict], month: str) -> Decimal:
+    """The part of the liability at the end of `month` repaid within 12 months: principal (payments less interest) of the
+    next 12 months, never more than the liability itself. A lease that hasn't started yet has none."""
+    closing = bal_at(rows, month, "liabClosing")
+    if closing <= 0:
+        return D0
+    until = add_months(month, 12)
+    principal = sum((_d(r.get("payments")) - _d(r.get("interest")) for r in rows if month < r["month"] <= until), D0)
+    return max(D0, min(closing, principal))
+
+
+def label(cls: str) -> str:
+    return CLASS_LABEL.get(cls, cls.replace("_", " ").capitalize())
+
+
+def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
+    """Movements and balances of the capitalised leases for months start..end, per asset class."""
+    before = add_months(start, -1)
+    rou: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: D0))
+    liab: dict[str, Decimal] = defaultdict(lambda: D0)
+    pl: dict[str, Decimal] = defaultdict(lambda: D0)
+    rates: list[tuple[Decimal, Decimal]] = []
+    for lz in leases:
+        if lz["exempt"]:
+            for m, amt in lz["expense"].items():
+                if start <= m <= end:
+                    pl["short_term" if lz["exempt"] == "short_term" else "low_value"] += amt
+            pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
+            continue
+        rows = lz["rows"]
+        if not rows:
+            continue
+        c = rou[lz["assetClass"]]
+        c["opening"] += bal_at(rows, before, "rouClosing")
+        c["closing"] += bal_at(rows, end, "rouClosing")
+        liab["opening"] += bal_at(rows, before, "liabClosing")
+        liab["closing"] += bal_at(rows, end, "liabClosing")
+        liab["current"] += current_portion(rows, end)
+        for r in rows:
+            if not start <= r["month"] <= end:
+                continue
+            c["additions"] += _d(r.get("rouAdditions"))
+            c["modifications"] += _d(r.get("rouAdjustment")) - _d(r.get("rouDerecognised"))
+            c["depreciation"] += _d(r.get("depreciation"))
+            for k in ("additions", "interest", "payments"):
+                liab[k] += _d(r.get(k))
+            liab["modifications"] += _d(r.get("remeasurement")) - _d(r.get("derecognised"))
+            pl["gainLoss"] += _d(r.get("gainLoss"))
+            if _d(r.get("additions")) and lz["rate"] is not None:
+                rates.append((lz["rate"], _d(r.get("additions"))))
+    total_add = sum((a for _, a in rates), D0)
+    return {
+        "rou": rou, "liab": liab, "pl": pl,
+        "rate": (sum((r * a for r, a in rates), D0) / total_add) if total_add else None,
+    }
+
+
+def _row(lbl: str, *vals: Any, kind: str | None = None) -> dict:
+    return {"label": lbl, "values": [v if isinstance(v, str) else m2(v) for v in vals], **({"kind": kind} if kind else {})}
+
+
+def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: dict, items: list[str], entity: str = "") -> dict[str, Any]:
+    """The notes for the financial year to `key` (YYYY-MM) with comparatives. `leases`: one dict per lease with an approved
+    version: code, name, assetClass, currency, exempt (None | short_term | low_value), rows (schedule, by month), expense
+    and paid ({month: amount} for exempt leases), rate (Decimal | None), commencement, options ([{kind, reasonablyCertain}]),
+    indexLinked (bool)."""
+    cur_from = fy_first(key, fy_start)
+    prior_key, prior_from = add_months(key, -12), add_months(cur_from, -12)
+    now, before = _window(leases, cur_from, key), _window(leases, prior_from, prior_key)
+    end_date, prior_end = month_end(key), month_end(prior_key)
+    cols = [f"Year to {end_date}", f"Year to {prior_end}"]
+    warnings: list[str] = []
+    other_ccy = sorted({lz["currency"] for lz in leases if lz["currency"] and lz["currency"] != currency})
+    if other_ccy:
+        n = sum(1 for lz in leases if lz["currency"] in other_ccy)
+        warnings.append(f"{n} lease{'s are' if n != 1 else ' is'} in {', '.join(other_ccy)}, not {currency}. Komputy adds them without translating them: translate them before you use these notes.")
+    if months_apart(cur_from, key) < 11:
+        warnings.append(f"{key} isn't the last month of the financial year: the notes cover {cur_from} to {key}, with the same months a year earlier as comparative.")
+
+    # Right-of-use assets by class (53(a), 53(h), 53(j)).
+    classes = sorted(set(now["rou"]) | set(before["rou"]), key=lambda c: -now["rou"].get(c, {}).get("closing", D0))
+    rou_tables = []
+    for title, w in ((cols[0], now), (cols[1], before)):
+        rc = [w["rou"].get(c) or defaultdict(lambda: D0) for c in classes]
+        tot = lambda k, rc=rc: sum((x[k] for x in rc), D0)  # noqa: E731
+        rou_tables.append({
+            "title": title, "columns": ["", *[label(c) for c in classes], "Total"],
+            "rows": [
+                _row("Opening carrying amount", *[x["opening"] for x in rc], tot("opening"), kind="total"),
+                _row("Additions", *[x["additions"] for x in rc], tot("additions")),
+                _row("Modifications and remeasurements", *[x["modifications"] for x in rc], tot("modifications")),
+                _row("Depreciation", *[-x["depreciation"] for x in rc], -tot("depreciation")),
+                _row("Closing carrying amount", *[x["closing"] for x in rc], tot("closing"), kind="total"),
+            ],
+        })
+
+    # Lease liabilities (IAS 7.44A-E, IAS 1 current split).
+    def liab_rows(w: dict) -> list[dict]:
+        L = w["liab"]
+        return [
+            _row("Opening", L["opening"], kind="total"), _row("New leases", L["additions"]), _row("Interest", L["interest"]),
+            _row("Lease payments", -L["payments"]), _row("Modifications and remeasurements", L["modifications"]),
+            _row("Closing", L["closing"], kind="total"), _row("Due within 12 months (current)", L["current"]),
+            _row("Due after 12 months (non-current)", L["closing"] - L["current"]),
+        ]
+    ln, lb = liab_rows(now), liab_rows(before)
+    liab_table = {"columns": ["", *cols], "rows": [{**a, "values": a["values"] + b["values"]} for a, b in zip(ln, lb, strict=True)]}
+
+    # Profit or loss (53(a)-(e)).
+    def dep_by_class(w: dict) -> dict[str, Decimal]:
+        return {c: w["rou"].get(c, {}).get("depreciation", D0) for c in classes}
+    dn, db = dep_by_class(now), dep_by_class(before)
+    pl_rows = [_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes]
+    pl_rows += [
+        _row("Depreciation of right-of-use assets", sum(dn.values(), D0), sum(db.values(), D0), kind="total"),
+        _row("Interest on lease liabilities", now["liab"]["interest"], before["liab"]["interest"]),
+        _row("Short-term lease expense", now["pl"]["short_term"], before["pl"]["short_term"]),
+        _row("Low-value lease expense", now["pl"]["low_value"], before["pl"]["low_value"]),
+        _row("(Gain) or loss on modifications and early ends", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"]),
+        _row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED),
+        _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
+    ]
+
+    # Cash (53(g)).
+    def cash(w: dict) -> list[Decimal]:
+        pay, intr, exp = w["liab"]["payments"], w["liab"]["interest"], w["pl"]["exemptPaid"]
+        return [pay - intr, intr, exp, pay + exp]
+    cn, cb = cash(now), cash(before)
+    cash_rows = [
+        _row("Principal portion of lease payments", cn[0], cb[0]), _row("Interest portion of lease payments", cn[1], cb[1]),
+        _row("Short-term and low-value lease payments", cn[2], cb[2]), _row("Total cash outflow for leases", cn[3], cb[3], kind="total"),
+    ]
+
+    # Maturity (58): undiscounted payments after the reporting date, reconciled to the liability.
+    bands = {b: D0 for b, _ in BANDS}
+    for lz in leases:
+        if lz["exempt"]:
+            continue
+        for r in lz["rows"]:
+            if r["month"] > key:
+                gap = months_apart(key, r["month"])
+                bands[next(b for b, lim in BANDS if gap <= lim)] += _d(r.get("payments"))
+    undiscounted = sum(bands.values(), D0)
+    closing = now["liab"]["closing"]
+    mat_rows = [_row(b, v) for b, v in bands.items()]
+    mat_rows += [
+        _row("Total undiscounted lease payments", undiscounted, kind="total"),
+        _row("Less: future interest", closing - undiscounted),
+        _row("Lease liabilities", closing, kind="total"),
+    ]
+
+    # Short-term commitments (55).
+    st_future = sum((amt for lz in leases if lz["exempt"] == "short_term" for m, amt in lz.get("paid", {}).items() if m > key), D0)
+
+    # Policy and judgements (59, 60), from the company's policies and its leases.
+    cap = [lz for lz in leases if not lz["exempt"]]
+    st_classes = [label(c) for c in policies.get("shortTermClasses") or []]
+    nl_classes = [label(c) for c in policies.get("separateNonLeaseClasses") or []]
+    n_short = sum(1 for lz in leases if lz["exempt"] == "short_term")
+    n_low = sum(1 for lz in leases if lz["exempt"] == "low_value")
+    with_options = [lz for lz in cap if any(o.get("kind") != "purchase" for o in lz["options"])]
+    uncertain = [lz for lz in with_options if any(o.get("kind") != "purchase" and not o.get("reasonablyCertain") for o in lz["options"])]
+    indexed = [lz for lz in cap if lz["indexLinked"]]
+    not_started = [lz for lz in leases if lz["commencement"] and lz["commencement"] > end_date]
+    who = entity or "The company"
+    policy = [
+        f"{who} leases {', '.join(sorted({label(lz['assetClass']).lower() for lz in cap})) or 'assets'}. At the start of each lease it recognises a right-of-use asset and a lease liability. "
+        "The liability is the present value of the lease payments not yet paid; the asset is the liability plus payments made before the start, initial direct costs and restoration costs, less incentives received.",
+        "The right-of-use asset is depreciated on a straight-line basis over the shorter of the lease term and the asset's useful life. Interest on the liability is charged to finance costs.",
+        "Payments are discounted at the rate implicit in the lease where it can be readily determined, and otherwise at the incremental borrowing rate."
+        + (f" The weighted average rate applied to leases added in the year was {now['rate'] * 100:.2f}%." if now["rate"] is not None else ""),
+        "When payments change with an index such as CPI, the liability is remeasured at the original discount rate when the change takes effect. "
+        "A change in the lease term, or a change agreed with the lessor that is not a separate lease, is remeasured at a revised discount rate.",
+        f"{who} "
+        + ("does not recognise leases of 12 months or less" + (f" of {', '.join(st_classes).lower()}" if st_classes else "") if n_short or st_classes else "does not use the short-term lease exemption")
+        + ", and "
+        + ("does not recognise leases of low-value assets" if policies.get("lowValueElection") or n_low else "does not use the low-value exemption")
+        + (". Payments on leases it does not recognise are expensed on a straight-line basis." if n_short or n_low or st_classes or policies.get("lowValueElection") else "."),
+        ("Services in the rent are separated from the lease payments for " + ", ".join(nl_classes).lower() + "; for other assets they are treated as part of the lease."
+         if nl_classes else "Services included in the rent are not separated: each lease and its services are treated as one lease component."),
+    ]
+    judgements = []
+    if with_options:
+        judgements.append(f"{len(with_options)} lease{'s have' if len(with_options) != 1 else ' has'} extension or termination options. "
+                          f"{len(uncertain)} of them {'are' if len(uncertain) != 1 else 'is'} not reasonably certain to be used, so the payments in those periods are not in the liability.")
+    if indexed:
+        judgements.append(f"Payments on {len(indexed)} lease{'s' if len(indexed) != 1 else ''} change with an index. Future changes are not in the liability until they take effect.")
+    if not_started:
+        judgements.append(f"{len(not_started)} lease{'s have' if len(not_started) != 1 else ' has'} been signed but not yet started at {end_date}; they are not recognised.")
+    if not judgements:
+        judgements.append("No extension options, index-linked payments or signed leases not yet started affect future cash outflows beyond the liability.")
+
+    notes = [
+        {"id": "policy", "title": "Leases: accounting policy", "refs": "IFRS 16.59-60", "text": policy, "tables": []},
+        {"id": "rou", "title": "Right-of-use assets", "refs": "IFRS 16.53(a), (h), (j)", "text": [], "tables": rou_tables},
+        {"id": "liabilities", "title": "Lease liabilities", "refs": "IFRS 16.47; IAS 7.44A-E; IAS 1.60", "text": [], "tables": [liab_table]},
+        {"id": "pl", "title": "Amounts recognised in profit or loss", "refs": "IFRS 16.53(a)-(f)", "text": [], "tables": [{"columns": ["", *cols], "rows": pl_rows}]},
+        {"id": "cash", "title": "Cash outflow for leases", "refs": "IFRS 16.53(g); IFRS 16.50", "text": [
+            "Principal is presented in financing activities. Short-term and low-value lease payments are presented in operating activities.",
+        ], "tables": [{"columns": ["", *cols], "rows": cash_rows}]},
+        {"id": "maturity", "title": "Maturity analysis of lease liabilities", "refs": "IFRS 16.58; IFRS 7.39", "text": [
+            f"Contractual undiscounted payments at {end_date}.",
+        ], "tables": [{"columns": ["", f"At {end_date}"], "rows": mat_rows}]},
+        {"id": "commitments", "title": "Short-term lease commitments", "refs": "IFRS 16.55", "text": [
+            f"Payments still due at {end_date} on short-term leases: {currency} {m2(st_future)}."
+            if st_future else f"No short-term lease payments were due after {end_date}.",
+        ], "tables": []},
+        {"id": "judgements", "title": "Future cash outflows not in the liability", "refs": "IFRS 16.59(b)", "text": judgements, "tables": []},
+    ]
+    have = {n["id"] for n in notes}
+    checklist = []
+    for it in items:
+        lbl, ref, where = ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
+        checklist.append({
+            "item": it, "label": lbl, "refs": f"IFRS 16.{ref}" if ref else "",
+            "status": "included" if where in have else "manual",
+            "note": "" if where in have else ("Add from your own records" if where == "" else "Komputy doesn't cover this item yet"),
+        })
+    return {
+        "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency,
+        "leases": len(cap), "exemptLeases": n_short + n_low, "warnings": warnings, "notes": notes, "checklist": checklist,
+    }
+
+
+async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]:
+    from datetime import date
+
+    from komputy_workers.leases.close import books_of
+    from komputy_workers.leases.domain.engine import build_cash_flows
+    from komputy_workers.leases.rules import params
+    from komputy_workers.runtime.db import table
+
+    lt, vt, et, st = table("leases"), table("lease_versions"), table("lease_entities"), table("lease_setup_versions")
+    pt = table("lease_payment_lines")
+    key = period or date.today().strftime("%Y-%m")
+    entity = (await conn.execute(select(et).where(et.c.tenant_id == tenant_id))).first()
+    pol = (await conn.execute(
+        select(st.c.data).where(st.c.tenant_id == tenant_id, st.c.kind == "policies", st.c.status == "approved").order_by(st.c.version.desc()).limit(1)
+    )).scalar()
+    books = {b.lease_id: b for b in await books_of(conn, tenant_id)}
+    versions: dict[str, list[Any]] = defaultdict(list)
+    for v in (await conn.execute(select(vt).where(vt.c.tenant_id == tenant_id, vt.c.status == "approved").order_by(vt.c.n))).all():
+        versions[v.lease_id].append(v)
+    indexed_versions = set((await conn.execute(select(pt.c.version_id).where(pt.c.tenant_id == tenant_id, pt.c.kind == "index_linked"))).scalars())
+    out = []
+    for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
+        vs, b = versions.get(lz.id), books.get(lz.id)
+        if not vs or b is None:
+            continue
+        first, last = vs[0], vs[-1]
+        a = first.assessment or {}
+        exempt = a.get("exemption") if a.get("exemption") not in (None, "none") else None
+        expense: dict[str, Decimal] = defaultdict(lambda: D0)
+        if exempt:
+            for j in b.journals or []:
+                if j.get("account") == "lease_expense":
+                    expense[j["month"]] += _d(j.get("debit")) - _d(j.get("credit"))
+        paid: dict[str, Decimal] = defaultdict(lambda: D0)
+        if exempt:
+            for f in build_cash_flows(last.terms or {}):
+                paid[f.date[:7]] += f.amount
+        rate = (last.rate or {}).get("value") if last.rate else None
+        out.append({
+            "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": lz.currency,
+            "exempt": exempt, "rows": sorted(b.rows or [], key=lambda r: r["month"]), "expense": dict(expense), "paid": dict(paid),
+            "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
+            "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
+        })
+    items = (await params(conn, "disclosures", month_end(key))).get("items") or list(ITEMS)
+    return build(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", pol or {}, items, entity.name if entity else "")
+
+
+def workbook(pack: dict[str, Any]) -> bytes:
+    """The notes as an Excel workbook: one sheet of notes (numbers as numbers), one checklist."""
+    import xlsxwriter
+
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    h1 = wb.add_format({"bold": True, "font_size": 14})
+    h2 = wb.add_format({"bold": True, "font_size": 11, "top": 1})
+    ref = wb.add_format({"italic": True, "font_color": "#666666"})
+    wrap = wb.add_format({"text_wrap": True, "valign": "top"})
+    head = wb.add_format({"bold": True, "bottom": 1, "text_wrap": True, "align": "right"})
+    num = wb.add_format({"num_format": '#,##0.00;(#,##0.00);"-"'})
+    numb = wb.add_format({"num_format": '#,##0.00;(#,##0.00);"-"', "bold": True, "top": 1})
+    bold = wb.add_format({"bold": True})
+    ws = wb.add_worksheet("Notes")
+    ws.set_column(0, 0, 52)
+    ws.set_column(1, 12, 16)
+    r = 0
+    ws.write(r, 0, f"Leases: notes to the financial statements, {pack['periodEnd']}", h1)
+    r += 1
+    ws.write(r, 0, f"Amounts in {pack['currency']}. Prepared by Komputy from the approved lease schedules.", ref)
+    r += 2
+    for w in pack["warnings"]:
+        ws.merge_range(r, 0, r, 6, f"Check: {w}", wrap)
+        ws.set_row(r, 30)
+        r += 1
+    for i, n in enumerate(pack["notes"], 1):
+        r += 1
+        ws.write(r, 0, f"{i}. {n['title']}", h2)
+        ws.write(r, 1, n["refs"], ref)
+        r += 1
+        for t in n["text"]:
+            ws.merge_range(r, 0, r, 6, t, wrap)
+            ws.set_row(r, 15 * max(1, len(t) // 110 + 1))
+            r += 1
+        for t in n["tables"]:
+            if t.get("title"):
+                ws.write(r, 0, t["title"], bold)
+                r += 1
+            for c, h in enumerate(t["columns"][1:], 1):
+                ws.write(r, c, h, head)
+            r += 1
+            for row in t["rows"]:
+                total = row.get("kind") == "total"
+                ws.write(r, 0, row["label"], bold if total else None)
+                for c, v in enumerate(row["values"], 1):
+                    try:
+                        ws.write_number(r, c, float(v), numb if total else num)
+                    except ValueError:
+                        ws.write(r, c, v, ref)
+                r += 1
+            r += 1
+    cl = wb.add_worksheet("Checklist")
+    cl.set_column(0, 0, 50)
+    cl.set_column(1, 1, 16)
+    cl.set_column(2, 3, 34)
+    for c, h in enumerate(["Disclosure", "Paragraph", "In this pack", "Note"]):
+        cl.write(0, c, h, bold)
+    for i, it in enumerate(pack["checklist"], 1):
+        cl.write_row(i, 0, [it["label"], it["refs"], "Yes" if it["status"] == "included" else "No", it["note"]])
+    wb.close()
+    return buf.getvalue()
