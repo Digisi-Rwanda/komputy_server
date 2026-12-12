@@ -296,8 +296,12 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["slb"] = f"A sale and leaseback in {lease.currency} isn't built yet: the asset's carrying amount is in {ent.currency}. Record this one outside Komputy for now."
         from komputy_workers.leases.sme import SMES, framework_of
 
-        if await framework_of(conn, lease.tenant_id) == SMES:
-            e["slb"] = "Sale and leaseback under IFRS for SMEs (Section 20.32-20.35) isn't built yet. Record this one outside Komputy for now."
+        if await framework_of(conn, lease.tenant_id) == SMES:  # Section 20: always a sale; the leaseback's class decides the profit
+            s = slb.facts(t) or {}
+            if not s.get("isSale"):
+                e["slb"] = "Under IFRS for SMEs the sale is always recognised (20.32): only whether the leaseback is a finance or operating lease changes the profit."
+            elif D(s.get("repurchasePrice")) > 0:
+                e["slb"] = "A sale and leaseback with a repurchase price isn't built for IFRS for SMEs yet. Record this one outside Komputy for now."
     rate = v.rate or {}
     if not exempt:
         if not rate.get("value"):

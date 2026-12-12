@@ -95,8 +95,9 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         errs = errs or await validate_version(conn, lease, v, vs)
         if errs:
             return {**empty, "errors": errs}
-        c = compute(segment_inputs([*ch, v]), await day_count(conn, payload.tenantId))
         smes = await sme.framework_of(conn, payload.tenantId) == sme.SMES
+        inputs = segment_inputs([*ch, v])
+        c = compute(sme.without_slb(inputs) if smes else inputs, await day_count(conn, payload.tenantId))
         tr = await sme.treatment_of(conn, lease.id) if smes else None
     month = month_key(v.effective_date.isoformat())
     seg = c.segments[-1].to_json()

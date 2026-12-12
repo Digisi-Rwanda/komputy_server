@@ -95,7 +95,7 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
                 tr = await sme.treatment_of(conn, lease.id)
                 off_books = bool(tr and tr.startswith("operating"))
             else:
-                c0 = compute(segment_inputs([v]), dc)
+                c0 = compute(sme.without_slb(segment_inputs([v])), dc)
                 s0 = c0.segments[0]
                 row = await sme.decision_of(conn, payload.tenantId, lease.id)
                 guide = await rules.params(conn, "sme_lease_classification", v.terms["commencementDate"])
@@ -116,7 +116,8 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
             return {"errors": {}, "liability": "0.00", "rou": "0.00", "checksOk": True, "rows": 0, "computation": None}
         versions = [v] if v.event == "initial" else [*chain_of(vs), v]
         try:
-            c = compute(segment_inputs(versions), dc)
+            inputs = segment_inputs(versions)
+            c = compute(sme.without_slb(inputs) if fw == sme.SMES else inputs, dc)  # Section 20: the leaseback is any lease
         except (KeyError, ValueError, ArithmeticError) as e:  # malformed terms the validator lets through
             raise UserFacingError("LEASE_INVALID", f"The schedule can't be calculated: {e}") from e
         seg = c.segments[-1]

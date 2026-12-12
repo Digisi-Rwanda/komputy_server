@@ -105,6 +105,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             for m, amt in lz["expense"].items():
                 if start <= m <= end:
                     pl[lz["exempt"]] += amt  # short_term | low_value (IFRS 16 exemptions) | operating (IFRS for SMEs)
+            pl["slbGain"] += sum((g for m, g in lz.get("slbGain", {}).items() if start <= m <= end), D0)  # IFRS for SMEs operating leaseback
             pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
             continue
         rows = lz["rows"]
@@ -398,10 +399,13 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         treatment = getattr(b, "treatment", None) or ("expensed" if b.exempt else "capitalised")
         exempt = ("operating" if treatment.startswith("operating") else a.get("exemption") or "short_term") if b.exempt else None
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
+        slb_gain: dict[str, Decimal] = defaultdict(lambda: D0)
         if exempt:
             for j in b.journals or []:
                 if j.get("account") == "lease_expense":
                     expense[j["month"]] += _d(j.get("debit")) - _d(j.get("credit"))
+                elif j.get("account") == "slb_gain":
+                    slb_gain[j["month"]] += _d(j.get("credit")) - _d(j.get("debit"))
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if exempt:
             for f in build_cash_flows(last.terms or {}):
@@ -420,7 +424,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 pass  # stays in its own currency; build() warns that it isn't translated
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid),
+            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"),
@@ -446,6 +450,7 @@ SME_ITEMS: dict[str, tuple[str, str, str]] = {
     "sme_operating_minimum_payments": ("Operating leases: future minimum lease payments", "20.16(a)", "operating"),
     "sme_operating_expense": ("Operating lease payments recognised as an expense", "20.16(b)", "pl"),
     "sme_description": ("General description of significant leasing arrangements", "20.13(c), 20.16(c)", "description"),
+    "sme_sale_leaseback": ("Sale and leaseback: terms of the transactions", "20.35", "slb"),
 }
 SME_BANDS = [("Not later than one year", 12), ("Later than one year and not later than five years", 60), ("Later than five years", 10**6)]
 
@@ -502,6 +507,7 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         _row("Depreciation of assets held under finance leases", dep(now), dep(before)),
         _row("Finance charges on finance leases", now["liab"]["interest"], before["liab"]["interest"]),
         _row("Contingent rents recognised as an expense", now["pl"]["contingent"], before["pl"]["contingent"]),
+        *([_row("Gain (-) or loss on sale and leaseback", -now["pl"]["slbGain"], -before["pl"]["slbGain"])] if now["pl"]["slbGain"] or before["pl"]["slbGain"] else []),
     ]}
 
     as_paid = [lz for lz in ops if lz.get("classification", {}) and (lz.get("classification") or {}).get("inflationLinked")]
@@ -536,9 +542,15 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         {"id": "pl", "title": "Lease amounts in profit or loss", "refs": "IFRS for SMEs 20.11, 20.16(b)", "text": [], "tables": [pl]},
         {"id": "description", "title": "Significant leasing arrangements", "refs": "IFRS for SMEs 20.13(c), 20.16(c)", "text": desc, "tables": []},
     ]
+    slb_note = sme_slb_note(leases, prior_from, end_date, currency)
+    if slb_note:
+        notes.append(slb_note)
     have = {n["id"] for n in notes}
     checklist = []
     for it in items:
+        if it == "sme_sale_leaseback" and not slb_note:
+            checklist.append({"item": it, "label": SME_ITEMS[it][0], "refs": "IFRS for SMEs 20.35", "status": "included", "note": "No sale and leaseback in either year"})
+            continue
         lbl, ref, where = SME_ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
         checklist.append({"item": it, "label": lbl, "refs": f"IFRS for SMEs {ref}" if ref else "", "status": "included" if where in have else "manual",
                           "note": "" if where in have else "Komputy doesn't cover this item yet"})
@@ -549,6 +561,31 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
 
 
 ACTIVITY18 = ifrs18.ACTIVITY
+
+
+def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -> dict | None:
+    """20.35: the terms of each sale and leaseback, and where its profit went (20.33-20.34)."""
+    text = []
+    for lz in leases:
+        m, comm = (lz.get("classification") or {}).get("saleLeaseback"), lz.get("commencement") or ""
+        if not m or comm < since or comm > end_date:
+            continue
+        kind = "a finance lease" if m["leaseback"] == "finance" else "an operating lease"
+        line = (f"On {comm} the company sold {lz['name']} ({lz['code']}), carried at {currency} {m2(_d(m['carryingAmount']))}, for {currency} {m2(_d(m['proceeds']))} "
+                f"(fair value {currency} {m2(_d(m['fairValue']))}) and leased it back under {kind}. ")
+        parts = []
+        if _d(m["recognised"]):
+            parts.append(f"a {'gain' if _d(m['recognised']) > 0 else 'loss'} of {currency} {m2(abs(_d(m['recognised'])))} was recognised at the sale")
+        if _d(m["deferredGain"]):
+            parts.append(f"{currency} {m2(_d(m['deferredGain']))} was deferred and is released over the lease term"
+                         + (" (20.33)" if m["leaseback"] == "finance" else ", being the excess of the price over fair value (20.34)"))
+        if _d(m["deferredLoss"]):
+            parts.append(f"a loss of {currency} {m2(_d(m['deferredLoss']))} made up for by rent below market was deferred and is released in proportion to the rent (20.34)")
+        joined = "; ".join(parts)
+        text.append(line + (joined[:1].upper() + joined[1:] + "." if parts else "No profit or loss arose."))
+    if not text:
+        return None
+    return {"id": "slb", "title": "Sale and leaseback transactions", "refs": "IFRS for SMEs 20.32-20.35", "text": text, "tables": []}
 
 
 def slb_pl(now: dict, before: dict, both: bool = False) -> list[Any]:

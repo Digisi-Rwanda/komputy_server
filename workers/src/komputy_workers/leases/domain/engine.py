@@ -49,6 +49,8 @@ ACCOUNT_LABELS = {
     "slb_financing": "Sale and leaseback financing",
     "slb_interest": "Interest expense: sale and leaseback financing",
     "slb_gain": "Gain / loss on sale and leaseback",
+    "slb_deferred_gain": "Deferred gain on sale and leaseback",
+    "slb_deferred_loss": "Deferred loss on sale and leaseback",
 }
 
 

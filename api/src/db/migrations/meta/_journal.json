@@ -134,6 +134,13 @@
       "when": 1797107863343,
       "tag": "0018_payments_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797108958122,
+      "tag": "0019_sme_sale_leaseback",
+      "breakpoints": true
     }
   ]
 }

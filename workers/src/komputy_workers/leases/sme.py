@@ -10,8 +10,8 @@ from collections import defaultdict
 from decimal import Decimal, localcontext
 from typing import Any
 
-from komputy_workers.leases.domain.dates import add_days, days_between, month_end
-from komputy_workers.leases.domain.engine import CTX, D, _pair, build_cash_flows, exempt_expense, pv_at, r2
+from komputy_workers.leases.domain.dates import add_days, days_between, month_end, month_key, next_month_key
+from komputy_workers.leases.domain.engine import CTX, D, _pair, build_cash_flows, exempt_expense, pv_at, r2, s2
 
 SMES = "SMES"
 GUIDE = {"majorPartPct": 75, "substantiallyAllPct": 90}
@@ -117,6 +117,100 @@ def contingent_journals(rent: dict[str, Decimal]) -> list[dict[str, Any]]:
     return out
 
 
+# ─── Sale and leaseback (20.32-20.35) ──────────────────────────────────────
+#
+# Section 20 keeps the older model: the sale is always recognised, and what happens to the profit depends on the
+# leaseback's class (20.32). A finance leaseback defers any excess of proceeds over carrying amount and releases it
+# over the lease term (20.33). An operating leaseback recognises the profit or loss at once when the price is fair
+# value; a price above fair value defers the excess over fair value, released over the period the asset is used
+# (the lease term, for the seller-lessee); a price below fair value is recognised at once unless below-market rent
+# makes up for a loss, which is then deferred and released in proportion to the rent (20.34). Section 20 says nothing
+# of a loss on a finance leaseback or of a fair value below carrying amount: both are recognised at once, the asset
+# being worth less than it was carried at.
+
+
+def slb_facts(terms: dict[str, Any]) -> dict[str, Any] | None:
+    s = terms.get("saleLeaseback")
+    return s if isinstance(s, dict) and s.get("isSale") is not None else None
+
+
+def without_slb(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Engine inputs without the IFRS 16 sale and leaseback (Section 20 measures the leaseback as any other lease)."""
+    return [{**x, "terms": {k: v for k, v in x["terms"].items() if k != "saleLeaseback"}} if "saleLeaseback" in x["terms"] else x for x in inputs]
+
+
+def slb_measure(s: dict[str, Any], cls: str) -> dict[str, Any]:
+    """Profit now, and what is deferred, for a finance or operating leaseback (20.33, 20.34)."""
+    p, fv, ca = D(s.get("proceeds")), D(s.get("fairValue")), D(s.get("carryingAmount"))
+    zero = D(0)
+    if cls == "finance":
+        gain_def, loss_def = max(p - ca, zero), zero
+    else:
+        gain_def = max(p - fv, zero)
+        loss_def = max(zero, min(ca, fv) - p) if p < fv and s.get("rentBelowMarket") else zero
+    now = p - ca - gain_def + loss_def
+    return {"leaseback": cls, "proceeds": s2(p), "fairValue": s2(fv), "carryingAmount": s2(ca),
+            "recognised": s2(now), "deferredGain": s2(gain_def), "deferredLoss": s2(loss_def), "rentBelowMarket": bool(s.get("rentBelowMarket"))}
+
+
+def _term_months(terms: dict[str, Any]) -> list[str]:
+    out, m, last = [], month_key(terms["commencementDate"]), month_key(terms["endDate"])
+    while m <= last:
+        out.append(m)
+        m = next_month_key(m)
+    return out
+
+
+def _spread(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """total over the weights, cumulative rounding so the parts add to the cent."""
+    w = sum(weights, D(0))
+    if not total or not w:
+        return [D(0)] * len(weights)
+    out, cum, done = [], D(0), D(0)
+    for x in weights:
+        cum += x
+        part = r2(total * cum / w) - done
+        out.append(part)
+        done += part
+    return out
+
+
+def slb_releases(m: dict[str, Any], terms: dict[str, Any]) -> dict[str, tuple[Decimal, Decimal]]:
+    """Month -> (deferred gain released, deferred loss released). The gain goes straight-line over the lease term; the
+    loss in proportion to the rent (20.34)."""
+    months = _term_months(terms)
+    rent: dict[str, Decimal] = defaultdict(lambda: D(0))
+    for f in build_cash_flows(terms):
+        rent[f.date[:7]] += f.amount
+    weights = [rent[mk] for mk in months]
+    if not any(weights):
+        weights = [D(1)] * len(months)
+    g = _spread(D(m["deferredGain"]), [D(1)] * len(months))
+    lo = _spread(D(m["deferredLoss"]), weights)
+    return {mk: (g[i], lo[i]) for i, mk in enumerate(months)}
+
+
+def slb_journals(m: dict[str, Any], terms: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Decimal]]:
+    """The sale (the profit recognised now is the balancing line) and each month's release. Also month -> profit or
+    loss from the sale and leaseback (a gain is positive)."""
+    comm = terms["commencementDate"]
+    mk0 = month_key(comm)
+    head = {"month": mk0, "date": comm, "kind": "slb", "memo": "Sale and leaseback: sale of the asset (IFRS for SMEs 20.32)"}
+    lines = [("cash_payable", D(m["proceeds"]), D(0)), ("slb_asset", D(0), D(m["carryingAmount"])),
+             ("slb_deferred_gain", D(0), D(m["deferredGain"])), ("slb_deferred_loss", D(m["deferredLoss"]), D(0))]
+    now = sum((dr - cr for _, dr, cr in lines), D(0))
+    lines.append(("slb_gain", -now if now < 0 else D(0), now if now > 0 else D(0)))
+    out = [{**head, "account": a, "debit": s2(dr), "credit": s2(cr)} for a, dr, cr in lines if dr or cr]
+    pl: dict[str, Decimal] = defaultdict(lambda: D(0))
+    pl[mk0] += now
+    for mk, (g, lo) in slb_releases(m, terms).items():
+        base = {"month": mk, "date": month_end(mk), "kind": "slb", "memo": "Sale and leaseback: deferred amount released (IFRS for SMEs 20.33-20.34)"}
+        _pair(out, base, "slb_deferred_gain", "slb_gain", g)
+        _pair(out, base, "slb_gain", "slb_deferred_loss", lo)
+        pl[mk] += g - lo
+    return out, dict(pl)
+
+
 # ─── Data and booking ──────────────────────────────────────────────────────
 
 
@@ -154,16 +248,24 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
     from komputy_workers.leases.rules import params
 
     first = chain[0]
-    base = segment_inputs(base_chain(chain))
+    sale = slb_facts(first.terms)
+    base = without_slb(segment_inputs(base_chain(chain)))
     c0 = compute(base[:1], dc)
     seg0 = c0.segments[0]
     guide = await params(conn, "sme_lease_classification", first.terms["commencementDate"])
     cl = classify(first, seg0.L0 + seg0.prepaid, row, guide)
+    slb_m = slb_measure(sale, cl["class"]) if sale else None
+    if slb_m:
+        cl["saleLeaseback"] = slb_m
     if cl["class"] == "operating":
         as_paid = cl["inflationLinked"]
+        journals = operating_journals(chain[-1].terms, as_paid)
+        if slb_m:
+            journals += slb_journals(slb_m, first.terms)[0]
         return {"treatment": "operating_as_paid" if as_paid else "operating", "classification": cl, "rows": [],
-                "journals": operating_journals(chain[-1].terms, as_paid), "segments": [], "ok": True}
-    fv = D(cl["facts"].get("fairValue")) if cl["facts"].get("fairValue") not in (None, "") else None
+                "journals": journals, "segments": [], "ok": True}
+    fv_text = cl["facts"].get("fairValue") if cl["facts"].get("fairValue") not in (None, "") else (sale or {}).get("fairValue")
+    fv = D(fv_text) if fv_text not in (None, "") else None
     capped = fair_value_rate(first.terms, D(base[0]["rate"]), fv, dc) if fv and fv > 0 else None
     if capped is not None:
         cl["fairValueRate"] = str(capped)
@@ -171,8 +273,16 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
         base[0] = {**base[0], "rate": str(capped)}
     c = compute(base, dc)
     rows, journals = [dict(r) for r in c.rows], list(c.journals)
+    if slb_m:  # 20.33: the profit is deferred over the lease term; the leased asset is measured as any finance lease
+        extra, pl = slb_journals(slb_m, first.terms)
+        journals += extra
+        left = D(slb_m["deferredGain"]) - D(slb_m["deferredLoss"])
+        for r in rows:
+            g = pl.get(r["month"], D(0))
+            left -= g - (D(slb_m["recognised"]) if r["month"] == month_key(first.terms["commencementDate"]) else D(0))
+            r["slbGain"], r["slbDeferred"] = s2(g), s2(left)
     if len(base) < len(chain):
-        full = segment_inputs(chain)
+        full = without_slb(segment_inputs(chain))
         full[0] = base[0]
         rent = contingent_rent(c.rows, compute(full, dc).rows)
         for r in rows:
