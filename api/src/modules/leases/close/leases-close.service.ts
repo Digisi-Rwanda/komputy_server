@@ -9,7 +9,7 @@ import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
 import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseVersions } from "@/db/schema";
-import { allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
+import { ACCOUNT_LABELS, allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
 import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
 
 type CloseRow = typeof leaseCloseRuns.$inferSelect;
@@ -191,8 +191,14 @@ export class LeasesCloseService {
     } else if (sid === "reconcile") {
       for (const r of await this.reconciliations(tx, t, c)) if (!r.ok) errors.push(`${r.label} doesn't reconcile (difference ${r.diff}).`);
       const gl = inForceOn(await setupVersions(tx, t, "gl"), end);
-      const unmapped = Object.values(((gl?.data as { accounts?: Record<string, string> })?.accounts) ?? {}).filter((v) => !v).length;
+      const mapping = ((gl?.data as { accounts?: Record<string, string> })?.accounts) ?? {};
+      const unmapped = Object.values(mapping).filter((v) => !v).length;
+      // an account the batch uses but the mapping doesn't list (an exchange difference, a sale and leaseback) would reach
+      // the GL file with no account code: name it, so it is mapped before anything is posted
+      const used = c.batchId ? await rows<{ account: string }>(tx, sql`select distinct account from ${leaseJournalLines} where batch_id = ${c.batchId} and tenant_id = ${t}`) : [];
+      const missing = used.map((r) => r.account).filter((a) => !String(mapping[a] ?? "").trim()).sort();
       if (!gl) errors.push("No approved GL mapping is in force.");
+      else if (missing.length) errors.push(`${missing.length} account${missing.length > 1 ? "s" : ""} in this batch ${missing.length > 1 ? "have" : "has"} no GL account: ${missing.map((a) => ACCOUNT_LABELS[a] ?? a).join(", ")}. Map ${missing.length > 1 ? "them" : "it"} in Settings under GL accounts.`);
       else if (unmapped) errors.push(`${unmapped} GL account${unmapped > 1 ? "s are" : " is"} not mapped.`);
     } else if (sid === "post") {
       const b = await this.batch(tx, t, c.batchId);

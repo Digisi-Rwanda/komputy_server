@@ -208,6 +208,8 @@ def slb_journals(m: dict[str, Any], terms: dict[str, Any]) -> tuple[list[dict[st
         for j in out:
             if j["account"] == "slb_asset":
                 j["functional"] = s2(-D(m["carryingFunctional"]))
+            if m.get("carryingRate") not in (None, ""):  # the sale is translated at the rate on its date (IAS 21.21)
+                j["spot"] = str(m["carryingRate"])
     pl: dict[str, Decimal] = defaultdict(lambda: D(0))
     pl[mk0] += now
     for mk, (g, lo) in slb_releases(m, terms).items():

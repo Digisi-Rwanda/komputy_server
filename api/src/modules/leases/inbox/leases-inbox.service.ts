@@ -12,6 +12,8 @@ import type { Item } from "./leases-inbox.dto";
 
 type It = z.infer<typeof Item>;
 const SETUP_LABEL: Record<string, string> = { gl: "GL mapping", curves: "Rate curve", policies: "Policies" };
+/** "85101849.94" → "85,101,849.94": grouped from the decimal string, never through a float. */
+const grouped = (d: string) => { const [i, f] = String(d).split("."); return i.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (f ? `.${f}` : ""); };
 const EVENT_LABEL: Record<string, string> = { index: "Index change", term: "Term change", modification: "Modification", termination: "Termination" };
 
 /** Waiting for me (I'm the chosen approver / can review), submitted by me (in review or returned), done (decided by or for me). */
@@ -36,7 +38,7 @@ export class LeasesInboxService {
         const ret = [...((v.comments as { kind: string; text: string }[]) ?? [])].reverse().find((c) => c.kind === "return");
         return {
           id: v.id, type: ev ? "event" : "lease", title: ev ? `Event · ${EVENT_LABEL[v.event] ?? v.event} ${l.code}` : `New lease · ${l.name}`,
-          meta: `${l.code} · ${nm(v.submittedBy ?? v.createdBy)}${v.calcLiability ? ` · liability ${v.calcLiability}` : ""}`,
+          meta: `${l.code} · ${nm(v.submittedBy ?? v.createdBy)}${v.calcLiability ? ` · liability ${l.currency} ${grouped(v.calcLiability)}` : ""}`,
           at: iso(v.status === "in_review" ? v.submittedAt : (v.decidedAt ?? v.submittedAt)), by: nm(v.submittedBy ?? v.createdBy), byId: v.submittedBy ?? v.createdBy, status: v.status,
           leaseId: l.id, lease: l.code, version: v.n, rev: l.rev, liability: v.calcLiability, rou: v.calcRou, ...(v.status === "returned" && ret && { returnComment: ret.text }),
         };

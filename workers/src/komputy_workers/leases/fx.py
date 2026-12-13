@@ -2,7 +2,9 @@
 
 The engine works in the lease's own currency. At month-end each journal line is translated:
 - transactions in the month (the start, interest, payments, remeasurements, provision unwinding) at the month's
-  average rate, which IAS 21.22 allows when rates don't fluctuate significantly;
+  average rate, which IAS 21.22 allows when rates don't fluctuate significantly; a line that carries its own "spot"
+  rate (a sale and leaseback, whose rate on the date of sale the user gave) is translated at that rate (IAS 21.21),
+  so the right-of-use asset is exactly the retained share of the carrying amount in the functional currency;
 - the right-of-use asset is non-monetary at historical cost (IAS 21.23(b)), so its depreciation and any
   derecognition use the rate at which it was recognised: its carrying amount in the functional currency over its
   carrying amount in the lease currency;
@@ -45,6 +47,11 @@ def rates_of(data: dict[str, Any] | None) -> dict[str, Rates]:
     return dict(out)
 
 
+def _rate(j: dict[str, Any], average: Decimal) -> Decimal:
+    """A transaction's rate: its own spot rate when it carries one (the date of a sale and leaseback), else the month's average."""
+    return D(j["spot"]) if j.get("spot") not in (None, "") else average
+
+
 def _signed(j: dict[str, Any]) -> Decimal:
     return D(j["debit"]) - D(j["credit"])
 
@@ -70,7 +77,7 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
         # the right-of-use asset's historical rate: what it stands at in each currency, with this month's additions
         added = sum((D(j["debit"]) for j in lines if j["account"] == "rou_cost"), ZERO)
         rou_fc = fc["rou_cost"] + fc["rou_accdep"] + added
-        rou_fn = fn["rou_cost"] + fn["rou_accdep"] + added * average
+        rou_fn = fn["rou_cost"] + fn["rou_accdep"] + sum((D(j["debit"]) * _rate(j, average) for j in lines if j["account"] == "rou_cost"), ZERO)
         hist = rou_fn / rou_fc if rou_fc > 0 else average
         entries: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for j in lines:
@@ -84,7 +91,7 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
                 elif acc in DEFERRED and fc[acc] and (signed > 0) != (fc[acc] > 0):  # a release, at the rate it was deferred at
                     tl.append(_line(j, acc, r2(fn[acc] * signed / fc[acc])))
                 else:
-                    rate = hist if acc in HISTORICAL or (acc == "rou_cost" and D(j["credit"]) > 0) else average
+                    rate = hist if acc in HISTORICAL or (acc == "rou_cost" and D(j["credit"]) > 0) else _rate(j, average)
                     tl.append(_line(j, acc, r2(signed * rate)))
             imbalance = sum((_signed(x) for x in tl), ZERO)
             if imbalance:

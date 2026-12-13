@@ -65,7 +65,7 @@ export const RegisterRow = z.object({
   entity: z.string(), location: z.string(), start: z.string().nullable(), end: z.string().nullable(), liability: decimal.nullable(), rouAsset: decimal.nullable(), rate: z.string().nullable(),
   status: z.enum(["draft", "submitted", "approved", "modified", "expiring", "terminated"]), exempt: z.string().nullable(), createdBy: z.string(), createdById: z.string(), updatedAt: z.string().nullable(), rev: z.number(),
   /** The lease's own currency; for one in another currency, the latest approved closing rate and the amounts at it (null without a rate). */
-  currency: z.string(), fxRate: z.string().nullable(), liabilityHome: decimal.nullable(), rouHome: decimal.nullable(),
+  currency: z.string(), fxRate: z.string().nullable(), liabilityHome: decimal.nullable(), rouHome: decimal.nullable(), onBooks: z.boolean(),
 });
 export const ListOut = z.object({
   items: z.array(RegisterRow), total: z.number(),

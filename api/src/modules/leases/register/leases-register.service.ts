@@ -265,20 +265,25 @@ export class LeasesRegisterService {
             r.assetClassLabel === filter.assetClass) &&
           (!filter.status || r.status === filter.status),
       );
-      // IAS 21: the total is in the functional currency; a lease in a currency with no closing rate yet is left out, and named
-      const liab = items
+      // IAS 21: the total is in the functional currency; a lease in a currency with no closing rate yet is left out, and named.
+      // Only leases on the books count: a draft or a lease waiting for its first approval is a preview (as on the dashboard).
+      const booked = items.filter((r) => r.onBooks);
+      const liab = booked
         .map((r) => r.liabilityHome)
         .filter((x): x is string => !!x);
       const [{ total }] = await rows<{ total: string }>(
         tx,
         sql`select coalesce(sum(v::numeric), 0)::numeric(20,2)::text as total from unnest(${`{${liab.join(",")}}`}::text[]) v`,
       );
-      const untranslated = [...new Set(items.filter((r) => r.liability && !r.liabilityHome).map((r) => r.currency))].sort();
+      const untranslated = [...new Set(booked.filter((r) => r.liability && !r.liabilityHome).map((r) => r.currency))].sort();
       const currency = (await entityOf(tx, t))?.currency ?? "";
       const pageItems = q.page ? items.slice((q.page - 1) * q.pageSize, q.page * q.pageSize) : items;
       return { items: pageItems, total: items.length, totalLiability: total, currency, untranslated, counts };
     });
   }
+
+  /** "2026-01" → "2025-12". */
+  private static prevMonthOf(m: string) { const [y, mo] = m.split("-").map(Number); return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`; }
 
   /** One row per lease in the redesigned register shape; liability = books closing at today (Postgres reads the jsonb). */
   private async registerRows(tx: Tx, t: string) {
@@ -313,11 +318,14 @@ export class LeasesRegisterService {
     for (const v of vs)
       byLease.set(v.leaseId, [...(byLease.get(v.leaseId) ?? []), v]);
     const now = today();
-    // a lease in another currency at the latest approved closing rate on or before this month (as the dashboard does)
+    // a lease in another currency at the closing rate of the month its balance is for (IAS 21.23): the balance is the
+    // latest month-end on or before today, so the month before this one unless today is the last day of the month
     const home = e?.currency ?? "";
+    const tomorrow = new Date(`${now}T00:00:00Z`); tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    const balMonth = tomorrow.getUTCDate() === 1 ? now.slice(0, 7) : LeasesRegisterService.prevMonthOf(now.slice(0, 7));
     const fxData = inForceOn(await setupVersions(tx, t, "fx"), now)?.data as { rates?: { currency: string; month: string; closing: string }[] } | undefined;
     const closing = new Map<string, string>();
-    for (const r of [...(fxData?.rates ?? [])].sort((a, b) => a.month.localeCompare(b.month))) if (r.month <= now.slice(0, 7)) closing.set(String(r.currency).toUpperCase(), String(r.closing));
+    for (const r of [...(fxData?.rates ?? [])].sort((a, b) => a.month.localeCompare(b.month))) if (r.month <= balMonth) closing.set(String(r.currency).toUpperCase(), String(r.closing));
     const out = ls.map((l) => {
       const lv = byLease.get(l.id) ?? [],
         ch = chainOf(lv),
@@ -367,6 +375,8 @@ export class LeasesRegisterService {
         fxRate: !home || l.currency === home ? null : (closing.get(l.currency) ?? null),
         liabilityHome: null as string | null,
         rouHome: null as string | null,
+        // the figure comes from the approved schedule; a lease waiting for its first approval only has a preview
+        onBooks: !!b || status === "terminated",
       };
     });
     // in Postgres numeric, as every other sum here: home amount = own amount x closing rate (1 at home)

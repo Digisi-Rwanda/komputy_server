@@ -117,3 +117,26 @@ async def test_smes_deferred_gain_is_released_at_the_rate_it_was_deferred_at():
     assert deferred_fn == D("15000") * D("1300")
     released = sum((D(j["debit"]) for j in tr if j["account"] == "slb_deferred_gain"), D(0))
     assert released == deferred_fn
+
+
+def test_the_sale_is_translated_at_the_rate_on_its_date_not_the_months_average():
+    """IAS 21.21: the user gave the rate on the date of sale, so the sale's lines use it, not January's average. Then the
+    right-of-use asset is exactly the retained share of the carrying amount in RWF (IFRS 16.100(a)), and the gain is the
+    gain in USD at that rate. Found in the local walk-through: at the average the asset came out 127 too low."""
+    t = _terms("2026-01-01", "2043-12-31", "120000", **EX24)
+    c = compute([{"start": t["commencementDate"], "terms": t, "rate": "0.045", "event": "initial"}], "periodic")
+    ms = _months("2026-01", 216)
+    rates = {m: (D(1290) + D(i), D(1290) + D(i) - D("0.5")) for i, m in enumerate(ms)}  # January's average 1289.5, sale at 1300
+    tr = fx.translate(c.journals, rates, "2026-12", "USD")
+    initial = [j for j in tr if j["kind"] == "initial"]
+    s = c.segments[0].slb
+    assert s is not None
+    rou_fn = (D("1250000000") * s.rights / s.fair_value).quantize(D("0.01"))
+    assert abs(_bal(initial, "rou_cost") - rou_fn) <= D("0.01") * D(1300)  # within a USD cent of rounding, at the rate
+    assert abs(-_bal(initial, "slb_gain") - D(s.to_json()["gain"]) * D(1300)) <= D("0.01") * D(1300)
+    assert _bal(initial, "slb_asset") == D("-1250000000.00")
+    assert sum((D(j["debit"]) - D(j["credit"]) for j in initial), D(0)) == 0
+    # depreciation runs at the asset's historical rate, the sale-date rate
+    dep = next(j for j in tr if j["account"] == "depreciation_expense" and j["month"] == "2026-01")
+    dep_fc = next(j for j in c.journals if j["account"] == "depreciation_expense" and j["month"] == "2026-01")
+    assert abs(D(dep["debit"]) - D(dep_fc["debit"]) * D(1300)) <= D("0.01")
