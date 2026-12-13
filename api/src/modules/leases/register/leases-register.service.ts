@@ -44,6 +44,7 @@ import {
   completeUpload,
   docsOf,
   entityOf,
+  inForceOn,
   iso,
   leaseConflict,
   leaseForbidden,
@@ -264,15 +265,18 @@ export class LeasesRegisterService {
             r.assetClassLabel === filter.assetClass) &&
           (!filter.status || r.status === filter.status),
       );
+      // IAS 21: the total is in the functional currency; a lease in a currency with no closing rate yet is left out, and named
       const liab = items
-        .map((r) => r.liability)
+        .map((r) => r.liabilityHome)
         .filter((x): x is string => !!x);
       const [{ total }] = await rows<{ total: string }>(
         tx,
         sql`select coalesce(sum(v::numeric), 0)::numeric(20,2)::text as total from unnest(${`{${liab.join(",")}}`}::text[]) v`,
       );
+      const untranslated = [...new Set(items.filter((r) => r.liability && !r.liabilityHome).map((r) => r.currency))].sort();
+      const currency = (await entityOf(tx, t))?.currency ?? "";
       const pageItems = q.page ? items.slice((q.page - 1) * q.pageSize, q.page * q.pageSize) : items;
-      return { items: pageItems, total: items.length, totalLiability: total, counts };
+      return { items: pageItems, total: items.length, totalLiability: total, currency, untranslated, counts };
     });
   }
 
@@ -309,7 +313,12 @@ export class LeasesRegisterService {
     for (const v of vs)
       byLease.set(v.leaseId, [...(byLease.get(v.leaseId) ?? []), v]);
     const now = today();
-    return ls.map((l) => {
+    // a lease in another currency at the latest approved closing rate on or before this month (as the dashboard does)
+    const home = e?.currency ?? "";
+    const fxData = inForceOn(await setupVersions(tx, t, "fx"), now)?.data as { rates?: { currency: string; month: string; closing: string }[] } | undefined;
+    const closing = new Map<string, string>();
+    for (const r of [...(fxData?.rates ?? [])].sort((a, b) => a.month.localeCompare(b.month))) if (r.month <= now.slice(0, 7)) closing.set(String(r.currency).toUpperCase(), String(r.closing));
+    const out = ls.map((l) => {
       const lv = byLease.get(l.id) ?? [],
         ch = chainOf(lv),
         cur = ch[ch.length - 1] ?? lv[0],
@@ -354,8 +363,22 @@ export class LeasesRegisterService {
         createdById: l.ownerId,
         updatedAt: iso(l.updatedAt),
         rev: l.rev,
+        currency: l.currency,
+        fxRate: !home || l.currency === home ? null : (closing.get(l.currency) ?? null),
+        liabilityHome: null as string | null,
+        rouHome: null as string | null,
       };
     });
+    // in Postgres numeric, as every other sum here: home amount = own amount x closing rate (1 at home)
+    const conv = out.map((r) => [r.liability ?? "", r.rouAsset ?? "", !home || r.currency === home ? "1" : (r.fxRate ?? "")]);
+    const res = await rows<{ i: number; l: string | null; r: string | null }>(
+      tx,
+      sql`select i::int as i, case when a <> '' and x <> '' then (a::numeric * x::numeric)::numeric(20,2)::text end as l,
+                 case when b <> '' and x <> '' then (b::numeric * x::numeric)::numeric(20,2)::text end as r
+          from unnest(${`{${conv.map((c) => `"${c[0]}"`).join(",")}}`}::text[], ${`{${conv.map((c) => `"${c[1]}"`).join(",")}}`}::text[], ${`{${conv.map((c) => `"${c[2]}"`).join(",")}}`}::text[]) with ordinality u(a, b, x, i)`,
+    );
+    for (const x of res) Object.assign(out[x.i - 1], { liabilityHome: x.l, rouHome: x.r });
+    return out;
   }
 
   views(u: SessionUser) {

@@ -18684,6 +18684,23 @@
                               },
                               "rev": {
                                 "type": "number"
+                              },
+                              "currency": {
+                                "type": "string"
+                              },
+                              "fxRate": {
+                                "nullable": true,
+                                "type": "string"
+                              },
+                              "liabilityHome": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^-?\\d+(\\.\\d+)?$"
+                              },
+                              "rouHome": {
+                                "nullable": true,
+                                "type": "string",
+                                "pattern": "^-?\\d+(\\.\\d+)?$"
                               }
                             },
                             "required": [
@@ -18706,7 +18723,11 @@
                               "createdBy",
                               "createdById",
                               "updatedAt",
-                              "rev"
+                              "rev",
+                              "currency",
+                              "fxRate",
+                              "liabilityHome",
+                              "rouHome"
                             ],
                             "additionalProperties": false
                           }
@@ -18717,6 +18738,15 @@
                         "totalLiability": {
                           "type": "string",
                           "pattern": "^-?\\d+(\\.\\d+)?$"
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "untranslated": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "counts": {
                           "type": "object",
@@ -18729,6 +18759,8 @@
                         "items",
                         "total",
                         "totalLiability",
+                        "currency",
+                        "untranslated",
                         "counts"
                       ],
                       "additionalProperties": false

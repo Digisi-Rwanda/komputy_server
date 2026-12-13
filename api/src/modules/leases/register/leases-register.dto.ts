@@ -64,8 +64,14 @@ export const RegisterRow = z.object({
   id: z.string(), code: z.string(), name: z.string(), counterparty: z.string(), counterpartyId: z.string(), assetClass: z.string(), assetClassLabel: z.string(),
   entity: z.string(), location: z.string(), start: z.string().nullable(), end: z.string().nullable(), liability: decimal.nullable(), rouAsset: decimal.nullable(), rate: z.string().nullable(),
   status: z.enum(["draft", "submitted", "approved", "modified", "expiring", "terminated"]), exempt: z.string().nullable(), createdBy: z.string(), createdById: z.string(), updatedAt: z.string().nullable(), rev: z.number(),
+  /** The lease's own currency; for one in another currency, the latest approved closing rate and the amounts at it (null without a rate). */
+  currency: z.string(), fxRate: z.string().nullable(), liabilityHome: decimal.nullable(), rouHome: decimal.nullable(),
 });
-export const ListOut = z.object({ items: z.array(RegisterRow), total: z.number(), totalLiability: decimal, counts: z.record(z.string(), z.number()) });
+export const ListOut = z.object({
+  items: z.array(RegisterRow), total: z.number(),
+  /** In the functional currency (currency); leases in the currencies listed in untranslated have no closing rate yet and are left out. */
+  totalLiability: decimal, currency: z.string(), untranslated: z.array(z.string()), counts: z.record(z.string(), z.number()),
+});
 export const ViewsOut = z.array(z.object({ id: z.string(), name: z.string(), query: z.string(), shared: z.boolean(), mine: z.boolean() }));
 export const BulkSubmitOut = z.object({ submitted: z.array(z.object({ id: z.string(), rev: z.number() })), failed: z.array(z.object({ id: z.string(), message: z.string() })) });
 export const CounterpartiesOut = z.array(z.object({ id: z.string(), name: z.string(), vendorRef: z.string().nullable() }));
