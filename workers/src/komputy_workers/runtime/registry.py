@@ -57,6 +57,9 @@ async def dispatch(job: Job, token: str) -> dict[str, Any]:
         tenant_id=getattr(payload, "tenantId", ""),
         run_id=getattr(payload, "runId", None),
     )
+    from komputy_workers.runtime.db import load_schema  # here, so importing the registry needs no database
+
+    await load_schema()
     try:
         result = await handler(payload, ctx)
     except UserFacingError as e:

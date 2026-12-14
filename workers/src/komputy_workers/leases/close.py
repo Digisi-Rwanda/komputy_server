@@ -29,14 +29,23 @@ async def books_of(conn: Any, tenant_id: str) -> list[Any]:
 
 
 async def source_checksum(conn: Any, tenant_id: str) -> str:
-    """C:95. Nest recomputes this for the `generate` step issue (same sha256 of [[lease_id, chain_checksum], ...])."""
-    t = table("lease_books")
+    """C:95. Nest recomputes this for the `generate` step issue (leases-close.service sourceChecksum, same bytes).
+
+    A batch depends on each lease's approved chain, on its journals as stored (a rebuild after an engine fix or a
+    framework change keeps the chain but changes these; journals_checksum is md5(journals::text), kept by Postgres)
+    and on the approved exchange-rate versions it was translated with."""
+    from komputy_workers.leases.sme import books_table
+
+    t = await books_table(conn)
     rows = (
         await conn.execute(
-            select(t.c.lease_id, t.c.chain_checksum).where(t.c.tenant_id == tenant_id).order_by(t.c.lease_id)
+            select(t.c.lease_id, t.c.chain_checksum, t.c.journals_checksum)
+            .where(t.c.tenant_id == tenant_id)
+            .order_by(t.c.lease_id)
         )
     ).all()
-    return checksum([list(r) for r in rows])
+    fx_ids = [v.id for v in await setup_versions(conn, tenant_id, "fx") if v.status == "approved"]
+    return checksum({"books": [list(r) for r in rows], "fx": fx_ids})
 
 
 async def posted_of(conn: Any, tenant_id: str) -> dict[str, dict[str, Decimal]]:

@@ -18,6 +18,12 @@ async def _reflect() -> None:
             await conn.run_sync(metadata.reflect, schema=None)
 
 
+async def load_schema() -> None:
+    """Reflect the schema once. The job dispatcher calls this first: a handler may call table() before its first
+    tenant_tx, and on a freshly started worker that used to fail with KeyError (e.g. generate_journals after a deploy)."""
+    await _reflect()
+
+
 def table(name: str) -> Table:
     """Reflected table; call inside tenant_tx (which loads the schema)."""
     return metadata.tables[name]

@@ -194,6 +194,8 @@ export const leaseBooks = pgTable(
     treatment: varchar("treatment", { length: 24 }).default("capitalised").notNull(),
     /** IFRS for SMEs: {class, decided, reasons[]} as the engine applied it; null under full IFRS. */
     classification: jsonb("classification"),
+    /** md5 of the stored journals, kept by Postgres: a draft journal batch notices a rebuild that kept the same chain. */
+    journalsChecksum: varchar("journals_checksum", { length: 32 }).generatedAlwaysAs(sql`md5(journals::text)`).notNull(),
   },
   (t) => [index("ix_lease_books_tenant_id").on(t.tenantId)],
 );

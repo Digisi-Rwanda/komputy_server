@@ -302,11 +302,11 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
 
 
 async def books_table(conn: Any) -> Any:
-    """lease_books, re-reflected if this worker started before migration 0013 added treatment/classification."""
+    """lease_books, re-reflected if this worker started before migration 0013 (treatment) or 0024 (journals_checksum)."""
     from komputy_workers.runtime.db import metadata
 
     t = metadata.tables["lease_books"]
-    if "treatment" not in t.c:
+    if "treatment" not in t.c or "journals_checksum" not in t.c:
         await conn.run_sync(lambda c: metadata.reflect(c, only=["lease_books"], extend_existing=True))
         t = metadata.tables["lease_books"]
     return t

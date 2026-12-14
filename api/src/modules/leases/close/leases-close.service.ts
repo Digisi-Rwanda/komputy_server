@@ -8,17 +8,23 @@ import { OutboxService } from "@/core/db/outbox";
 import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
-import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseVersions } from "@/db/schema";
-import { ACCOUNT_LABELS, allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, STEPS, type RunState, type Step } from "@/domain/leases";
+import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseSetupVersions, leaseVersions } from "@/db/schema";
+import { ACCOUNT_LABELS, allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, sourceChecksumText, STEPS, type RunState, type Step } from "@/domain/leases";
 import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
 
 type CloseRow = typeof leaseCloseRuns.$inferSelect;
 const pl = (n: number, one: string, many: string) => (n > 1 ? many : one);
 
-/** Same bytes as Python json.dumps([[lease_id, chain_checksum], ...]) so the worker's batch checksum compares equal. */
+/**
+ * What a journal batch was generated from: each lease's approved chain, its journals as stored (a rebuild after an
+ * engine fix or a framework change keeps the chain but changes these) and the approved exchange-rate versions. Same
+ * bytes as Python json.dumps({"books": [[lease_id, chain_checksum, journals_checksum], ...], "fx": [id, ...]},
+ * sort_keys=True), so the worker's batch checksum compares equal.
+ */
 export async function sourceChecksum(tx: Tx, t: string) {
   const bs = await tenantScoped(tx, leaseBooks, t).select().orderBy(asc(leaseBooks.leaseId));
-  return createHash("sha256").update(`[${bs.map((b) => `[${JSON.stringify(b.leaseId)}, ${JSON.stringify(b.chainChecksum)}]`).join(", ")}]`).digest("hex");
+  const fx = (await tenantScoped(tx, leaseSetupVersions, t).select(and(eq(leaseSetupVersions.kind, "fx"), eq(leaseSetupVersions.status, "approved"))).orderBy(asc(leaseSetupVersions.version))).map((v) => v.id);
+  return createHash("sha256").update(sourceChecksumText(bs.map((b) => [b.leaseId, b.chainChecksum, b.journalsChecksum]), fx)).digest("hex");
 }
 
 @Injectable()
@@ -184,7 +190,7 @@ export class LeasesCloseService {
     } else if (sid === "generate") {
       const b = await this.batch(tx, t, c.batchId);
       if (!b) errors.push("Generate the journal batch.");
-      else if (b.status === "draft" && b.sourceChecksum !== (await sourceChecksum(tx, t))) errors.push("Leases changed after the batch was generated. Regenerate it.");
+      else if (b.status === "draft" && b.sourceChecksum !== (await sourceChecksum(tx, t))) errors.push("Leases or exchange rates changed after the batch was generated. Regenerate it.");
     } else if (sid === "matching") {
       const n = (await tenantScoped(tx, leaseActualPayments, t).select(and(eq(leaseActualPayments.closeId, c.id), ne(leaseActualPayments.match, "matched"), isNull(leaseActualPayments.resolution)))).length;
       if (n) errors.push(`${n} ${pl(n, "payment", "payments")} still need${n > 1 ? "" : "s"} a resolution.`);

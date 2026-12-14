@@ -252,3 +252,13 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   slb_asset: "Asset sold in sale and leaseback (carrying amount)", slb_financing: "Sale and leaseback financing", slb_interest: "Interest expense: sale and leaseback financing", slb_gain: "Gain / loss on sale and leaseback", slb_deferred_gain: "Deferred gain on sale and leaseback", slb_deferred_loss: "Deferred loss on sale and leaseback",
   fx_gain_loss: "Exchange differences: leases",
 };
+
+/**
+ * The text a journal batch's source checksum hashes: Python json.dumps({"books": [[lease_id, chain_checksum,
+ * journals_checksum], ...], "fx": [setup version id, ...]}, sort_keys=True), byte for byte, so the worker's checksum
+ * and the API's compare equal.
+ */
+export function sourceChecksumText(books: [string, string, string][], fx: string[]) {
+  const q = JSON.stringify;
+  return `{"books": [${books.map((b) => `[${b.map((x) => q(x)).join(", ")}]`).join(", ")}], "fx": [${fx.map((x) => q(x)).join(", ")}]}`;
+}

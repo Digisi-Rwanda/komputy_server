@@ -1,9 +1,11 @@
 import { describe, expect, it, test } from "vitest";
+import { createHash } from "node:crypto";
 import type { Principal } from "@/domain/auth/policy";
 import {
   canDecideVersion,
   completeStepState,
   runDecision,
+  sourceChecksumText,
   initialSteps,
   inForce,
   legacyRole,
@@ -123,4 +125,12 @@ describe("runDecision (Run month-end)", () => {
 test("monthKeys lists every month for the exchange rate check, across a year end", () => {
   expect(monthKeys("2026-11", "2027-02")).toEqual(["2026-11", "2026-12", "2027-01", "2027-02"]);
   expect(monthKeys("2027-03", "2027-02")).toEqual([]);
+});
+
+test("sourceChecksumText hashes to the same digest as the Python worker's json.dumps", () => {
+  const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+  const text = sourceChecksumText([["01J0A", "c1", "m1"], ["01J0B", "c2", "m2"]], ["01FX1", "01FX2"]);
+  expect(text).toBe('{"books": [["01J0A", "c1", "m1"], ["01J0B", "c2", "m2"]], "fx": ["01FX1", "01FX2"]}');
+  expect(sha(text)).toBe("31e513659a9716e5efcb4030fc76e33464445624dcbde0f675718061ec7e1f76");
+  expect(sha(sourceChecksumText([], []))).toBe("05fc2500a920b2a41b3f3d07079d1866b76b81fa5c6c60ed2a4ef41db8cef92d");
 });

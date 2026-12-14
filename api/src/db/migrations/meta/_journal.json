@@ -169,6 +169,13 @@
       "when": 1797233582552,
       "tag": "0023_exempt_leaseback",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797249986496,
+      "tag": "0024_journals_checksum",
+      "breakpoints": true
     }
   ]
 }
