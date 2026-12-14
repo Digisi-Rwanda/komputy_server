@@ -204,6 +204,13 @@
       "when": 1797258498648,
       "tag": "0028_advance_rent_due_month",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797258725955,
+      "tag": "0029_advance_rent_rebuild_after_deploy",
+      "breakpoints": true
     }
   ]
 }
