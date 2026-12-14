@@ -134,3 +134,49 @@ def test_realised_differences_on_payment_reach_profit_or_loss():
     without = fx_pl(base)
     with_paid = fx_pl({**base, "fxPaid": {"2026-03": D("11600"), "2026-07": D("-8400"), "2025-12": D("999")}})
     assert with_paid - without == D("3200.00")  # 11,600 loss and 8,400 gain in the year; the prior-year one stays out
+
+
+def _remeasured(new_amount: str):
+    """USD 1,000 a month for three years; from 2027 the rent changes (an index event, same rate)."""
+    t0 = _terms("2026-01-01", "2028-12-31", "1000")
+    t1 = {**t0, "paymentRule": {**t0["paymentRule"], "amount": new_amount}}
+    return compute([
+        {"start": "2026-01-01", "terms": t0, "rate": "0.06", "event": "initial"},
+        {"start": "2027-01-01", "terms": t1, "rate": "0.06", "event": "index"},
+    ])
+
+
+def _rising(ms: list[str], step: int = 10):
+    return {m: (D(1300 + step * (i + 1)), D(1300 + step * i + 5)) for i, m in enumerate(ms)}
+
+
+def test_a_remeasurement_moves_the_asset_at_its_own_rate_up_or_down():
+    """IFRS 16.39 with IAS 21.21: the asset changes by the liability's change at the rate of the remeasurement, and
+    a decrease is no different from an increase. No exchange difference comes from the asset."""
+    rates = _rising(_months(36))
+    jan = rates["2027-01"][1]
+    for amount in ("1200", "800"):
+        c = _remeasured(amount)
+        out = fx.translate(c.journals, rates, "2027-01", "USD")
+        fc = [j for j in c.journals if j["month"] == "2027-01" and j["kind"] == "remeasurement"]
+        tr = [j for j in out if j["month"] == "2027-01" and j["kind"] == "remeasurement"]
+        assert _bal(fc, "rou_cost") != 0
+        assert _bal(tr, "rou_cost") == round(_bal(fc, "rou_cost") * jan, 2)
+        assert _bal(tr, "lease_liability") == -_bal(tr, "rou_cost")
+        assert _bal(tr, "modification_gain_loss") == 0
+        assert _bal(out, *{j["account"] for j in out}) == 0
+
+
+def test_a_decrease_never_takes_the_asset_below_zero_in_your_currency():
+    """The rate has doubled since the asset was recognised: a large cut would take it below zero at the new rate.
+    It stops at zero and the rest is a gain with the remeasurement (IFRS 16.39)."""
+    ms = _months(36)
+    rates = {m: ((D(1300), D(1300)) if m < "2027-01" else (D(2600), D(2600))) for m in ms}
+    c = _remeasured("100")
+    out = fx.translate(c.journals, rates, "2027-03", "USD")
+    upto = lambda m: [j for j in out if j["month"] <= m]  # noqa: E731
+    assert _bal(upto("2027-01"), "rou_cost", "rou_accdep") == 0
+    assert _bal(upto("2027-03"), "rou_cost", "rou_accdep") == 0  # nothing left to depreciate in your currency
+    tr = [j for j in out if j["month"] == "2027-01" and j["kind"] == "remeasurement"]
+    assert _bal(tr, "modification_gain_loss") < 0  # a gain
+    assert _bal(out, *{j["account"] for j in out}) == 0

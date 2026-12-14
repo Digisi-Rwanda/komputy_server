@@ -7,7 +7,8 @@ The engine works in the lease's own currency. At month-end each journal line is 
   so the right-of-use asset is exactly the retained share of the carrying amount in the functional currency;
 - the right-of-use asset is non-monetary at historical cost (IAS 21.23(b)), so its depreciation and any
   derecognition use the rate at which it was recognised: its carrying amount in the functional currency over its
-  carrying amount in the lease currency;
+  carrying amount in the lease currency; a remeasurement adjusts it at the rate of the remeasurement, down as well as
+  up (IFRS 16.39 with IAS 21.21), so its historical rate becomes a blend of the layers;
 - the lease liability and the restoration provision are monetary (IAS 21.16), so at each month-end they are
   retranslated at the closing rate (IAS 21.23(a)) and the difference goes to profit or loss (IAS 21.28).
 
@@ -52,6 +53,19 @@ def _rate(j: dict[str, Any], average: Decimal) -> Decimal:
     return D(j["spot"]) if j.get("spot") not in (None, "") else average
 
 
+def _rou_decrease(signed: Decimal, rate: Decimal, fc: dict[str, Decimal], fn: dict[str, Decimal]) -> Decimal:
+    """A remeasurement that lowers the liability lowers the right-of-use asset by the same amount (IFRS 16.39). It is a
+    transaction on its date (IAS 21.21), so in the functional currency the asset falls by the liability's change at
+    that rate, as an increase rises at it; reducing it at its historical rate would turn the gap into an exchange
+    difference on a non-monetary item. The asset never goes below zero in the functional currency, and when the
+    remeasurement takes it to zero in the lease currency it leaves at exactly its functional amount: either way the
+    rest goes to profit or loss with the remeasurement."""
+    carrying = fn["rou_cost"] + fn["rou_accdep"]
+    if fc["rou_cost"] + fc["rou_accdep"] + signed <= 0:
+        return -carrying
+    return max(r2(signed * rate), -max(carrying, ZERO))
+
+
 def _signed(j: dict[str, Any]) -> Decimal:
     return D(j["debit"]) - D(j["credit"])
 
@@ -90,6 +104,8 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
                     tl.append(_line(j, acc, D(j["functional"])))
                 elif acc in DEFERRED and fc[acc] and (signed > 0) != (fc[acc] > 0):  # a release, at the rate it was deferred at
                     tl.append(_line(j, acc, r2(fn[acc] * signed / fc[acc])))
+                elif acc == "rou_cost" and kind == "remeasurement" and signed < 0:
+                    tl.append(_line(j, acc, _rou_decrease(signed, _rate(j, average), fc, fn)))
                 else:
                     rate = hist if acc in HISTORICAL or (acc == "rou_cost" and D(j["credit"]) > 0) else _rate(j, average)
                     tl.append(_line(j, acc, r2(signed * rate)))
@@ -98,7 +114,7 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
                 # a derecognition's gain or loss absorbs the gap between the historical and the current rate;
                 # anywhere else it is a rounding cent, which the liability takes and the closing rate trues up
                 pick = next((x for x in tl if x["account"] in ("modification_gain_loss", "slb_gain")), None)
-                if pick is None and kind == "derecognition":
+                if pick is None and kind in ("derecognition", "remeasurement"):  # the asset's floor at zero (IFRS 16.39)
                     pick = _line(group[0], "modification_gain_loss", ZERO)
                     tl.append(pick)
                 if pick is None and kind == "slb_release":  # an exempt leaseback: the deferral leaves at its own rate, the rent takes the rest
