@@ -17,6 +17,12 @@ IFRS 9, at amortised cost, so the rent (and any repurchase price) repays it at i
 
 The financing is a fixed share of each contractual payment, decided at commencement, so later remeasurements of the
 lease never move it: 102A keeps the retained gain out of revised lease payments.
+
+An exempt leaseback (short-term or low value, 5-6) is measured the same way, but nothing goes on the balance sheet for
+the lease: the rent, less the financing's share, is expensed straight-line, and the gain (or loss) on the rights the
+leaseback keeps is deferred and released against that expense over the leaseback, so 100(a) still recognises only the
+gain on the rights transferred (KPMG, Sale and leaseback handbook 2023, 3.2). A price below fair value is rent paid
+in advance and is expensed with it. The buyer's financing is booked as for any sale and leaseback.
 """
 
 from __future__ import annotations
@@ -26,7 +32,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from typing import Any
 
-from komputy_workers.leases.domain.dates import add_days, month_key, next_month_key
+from komputy_workers.leases.domain.dates import add_days, days_between, month_key, next_month_key
 from komputy_workers.leases.domain.engine import CTX, ZERO, D, Flow, df, r2, s2, tau
 
 ROW_KEYS = ("slbGain", "slbAdditions", "slbInterest", "slbPayments", "slbClosing")
@@ -47,6 +53,17 @@ class SaleLeaseback:
     gain: Decimal = ZERO  # the gain (or loss) on the rights transferred
     carrying_functional: Decimal | None = None  # a lease in another currency: the carrying amount as it is on the books
     carrying_rate: Decimal | None = None
+    exempt: bool = False  # the leaseback is short-term or low value (IFRS 16.5-6): no right-of-use asset or lease liability
+
+    @property
+    def deferred(self) -> Decimal:
+        """An exempt leaseback: the gain on the rights kept (what 100(a) would leave in the right-of-use asset), less
+        any rent paid in advance (101(a)). Positive is deferred income, negative a deferred cost; both reach the lease
+        expense over the leaseback."""
+        if not self.exempt or not self.fair_value:
+            return ZERO
+        with localcontext(CTX):
+            return (self.fair_value - self.carrying) * self.rights / self.fair_value - self.prepayment
 
     def at_commencement(self, comm: str) -> Decimal:
         return sum((f.amount for f in self.flows if f.at <= comm), ZERO)
@@ -63,6 +80,7 @@ class SaleLeaseback:
             "proceeds": s2(self.proceeds), "financing": s2(self.financing), "prepayment": s2(self.prepayment),
             "rate": str(self.rate), "rights": s2(self.rights), "rou": s2(self.rou), "gain": s2(self.gain),
             **({"carryingFunctional": s2(self.carrying_functional), "carryingRate": str(self.carrying_rate)} if self.carrying_functional is not None else {}),
+            **({"exempt": True, "rou": "0.00", "deferred": s2(self.deferred)} if self.exempt else {}),
         }
 
 
@@ -220,4 +238,79 @@ def initial_lines(sl: SaleLeaseback, comm: str, L0: Decimal, R0: Decimal, prepai
     return lines
 
 
-__all__ = ["ROW_KEYS", "SaleLeaseback", "carrying", "errors", "facts", "initial_lines", "less_financing", "measure", "schedule"]
+def exempt_books(first: dict[str, Any], last: dict[str, Any], rate: Decimal, dc: str) -> tuple[SaleLeaseback, list[dict[str, Any]]]:
+    """An exempt leaseback (IFRS 16.5-6) of a transfer that is a sale: the sale, the buyer's financing, the rent as a
+    straight-line expense and the deferred gain on the rights kept released against it. `first` measures the sale
+    (the financing is fixed at commencement); `last` is the version in force, whose rent is expensed."""
+    from komputy_workers.leases.domain.engine import _pair, build_cash_flows, exempt_expense
+
+    s = facts(first)
+    if s is None or not s["isSale"]:
+        raise ValueError("only a transfer that is a sale has a leaseback to exempt")
+    comm = first["commencementDate"]
+    sl, _ = measure(first, build_cash_flows(first), rate, dc)
+    assert sl is not None
+    sl.exempt = True
+    out: list[dict[str, Any]] = []
+
+    # the sale: the asset leaves, the financing comes in, the gain on the rights kept waits; the gain is the balance
+    fin_now = sl.at_commencement(comm)
+    dfr = r2(sl.deferred)
+    lines: list[list[Any]] = [
+        ["cash_payable", r2(sl.proceeds - fin_now), ZERO],
+        ["slb_asset", ZERO, r2(sl.carrying)],
+        ["slb_financing", ZERO, r2(sl.financing - fin_now)],
+        ["slb_deferred_gain", ZERO, dfr] if dfr > 0 else ["slb_deferred_loss", -dfr, ZERO],
+    ]
+    bal = sum((x[1] - x[2] for x in lines), ZERO)
+    lines.append(["slb_gain", -bal if bal < 0 else ZERO, bal if bal > 0 else ZERO])
+    mk0 = month_key(comm)
+    for acc, dr, cr in lines:
+        if dr or cr:
+            j = {"month": mk0, "date": add_days(f"{next_month_key(mk0)}-01", -1), "kind": "initial",
+                 "memo": "Sale and leaseback: the sale (the leaseback is exempt, IFRS 16.6)", "account": acc, "debit": s2(dr), "credit": s2(cr)}
+            if acc == "slb_asset" and sl.carrying_functional is not None:  # a lease in another currency
+                j["functional"] = s2(-r2(sl.carrying_functional))
+            if sl.carrying_rate is not None:  # the sale is translated at the rate on its date (IAS 21.21)
+                j["spot"] = str(sl.carrying_rate)
+            out.append(j)
+
+    # the rent the lease keeps: straight-line over the leaseback (6)
+    out += exempt_expense(last, less_financing(sl, build_cash_flows(last)))
+
+    # the deferred amount reaches the lease expense on the same straight line, to the cent by the end
+    start, end = comm, add_days(last["endDate"], 1)
+    days = days_between(start, end)
+    if dfr and days > 0:
+        cum, mk = ZERO, mk0
+        with localcontext(CTX):
+            while f"{mk}-01" < end:
+                nmk = next_month_key(mk)
+                a, b = max(f"{mk}-01", start), min(f"{nmk}-01", end)
+                prev, cum = cum, cum + abs(dfr) * days_between(a, b) / days
+                amt = r2(cum) - r2(prev)
+                base = {"month": mk, "date": add_days(f"{nmk}-01", -1), "kind": "slb_release",
+                        "memo": "Sale and leaseback: the gain on the rights you kept, released against the rent (IFRS 16.100(a))" if dfr > 0
+                        else "Sale and leaseback: the loss on the rights you kept, and any rent paid in advance, added to the rent (IFRS 16.100(a), 101(a))"}
+                if dfr > 0:
+                    _pair(out, base, "slb_deferred_gain", "lease_expense", amt)
+                else:
+                    _pair(out, base, "lease_expense", "slb_deferred_loss", amt)
+                mk = nmk
+
+    # the buyer's financing, month by month, as for any sale and leaseback (101(b))
+    if sl.flows:
+        rows: list[dict[str, Any]] = []
+        mk = mk0
+        while mk <= month_key(last["endDate"]):
+            rows.append({"month": mk})
+            mk = next_month_key(mk)
+        schedule(sl, rows, comm, dc, ZERO)
+        for r in rows:
+            base = {"month": r["month"], "date": add_days(f"{next_month_key(r['month'])}-01", -1)}
+            _pair(out, {**base, "kind": "slb_interest", "memo": "Sale and leaseback financing: interest"}, "slb_interest", "slb_financing", D(r["slbInterest"]))
+            _pair(out, {**base, "kind": "slb_payment", "memo": "Sale and leaseback financing: repaid from the rent"}, "slb_financing", "cash_payable", D(r["slbPayments"]))
+    return sl, out
+
+
+__all__ = ["ROW_KEYS", "SaleLeaseback", "carrying", "errors", "exempt_books", "facts", "initial_lines", "less_financing", "measure", "schedule"]

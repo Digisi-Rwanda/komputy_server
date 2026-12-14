@@ -629,9 +629,10 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
     return out
 
 
-def exempt_expense(t: dict[str, Any]) -> list[dict[str, Any]]:
-    """Short-term / low-value leases: straight-line expense, no balance sheet."""
-    flows = build_cash_flows(t)
+def exempt_expense(t: dict[str, Any], flows: list[Flow] | None = None) -> list[dict[str, Any]]:
+    """Short-term / low-value leases: straight-line expense, no balance sheet. `flows` replaces the contract's payments
+    (an exempt leaseback: the rent less the part that repays the buyer's financing)."""
+    flows = build_cash_flows(t) if flows is None else flows
     total = sum((f.amount for f in flows), ZERO)
     start, end = t["commencementDate"], add_days(t["endDate"], 1)
     days = days_between(start, end)

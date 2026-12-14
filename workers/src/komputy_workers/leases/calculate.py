@@ -17,7 +17,8 @@ from komputy_workers.leases.common import (
     segment_inputs,
     validate_version,
 )
-from komputy_workers.leases.domain.engine import ENGINE_VERSION, compute, exempt_expense
+from komputy_workers.leases.domain import slb
+from komputy_workers.leases.domain.engine import ENGINE_VERSION, D, compute, exempt_expense
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
 from komputy_workers.runtime.registry import JobContext, job
@@ -44,7 +45,10 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
         treatment, classification, exempt = b["treatment"], b["classification"], b["treatment"] != "capitalised"
     else:
         cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION})
-        if exempt:
+        if exempt and (slb.facts(chain[0].terms) or {}).get("isSale"):  # an exempt leaseback (IFRS 16.5-6 with 100(a))
+            sl, journals = slb.exempt_books(chain[0].terms, chain[-1].terms, D(inputs[0]["rate"]), dc)
+            rows, segs = [], [{"slb": sl.to_json()}]
+        elif exempt:
             rows, journals, segs = [], exempt_expense(chain[-1].terms), []
         else:
             c = compute(inputs, dc)
@@ -113,7 +117,15 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
                     engine_version=ENGINE_VERSION,
                 )
             )
-            return {"errors": {}, "liability": "0.00", "rou": "0.00", "checksOk": True, "rows": 0, "computation": None}
+            comp = None
+            first = v.terms if v.event == "initial" else (chain_of(vs) or [v])[0].terms
+            if fw != sme.SMES and is_exempt(v) and (slb.facts(first) or {}).get("isSale"):  # an exempt leaseback: the sale still has a gain to show
+                try:
+                    sl, js = slb.exempt_books(first, v.terms, D((v.rate or {}).get("value") or "0"), dc)
+                except (KeyError, ValueError, ArithmeticError) as e:
+                    raise UserFacingError("LEASE_INVALID", f"The sale can't be calculated: {e}") from e
+                comp = {"rows": [], "journals": js, "segments": [{"slb": sl.to_json()}]}
+            return {"errors": {}, "liability": "0.00", "rou": "0.00", "checksOk": True, "rows": 0, "computation": comp}
         versions = [v] if v.event == "initial" else [*chain_of(vs), v]
         try:
             inputs = segment_inputs(versions)

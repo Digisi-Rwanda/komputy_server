@@ -101,6 +101,8 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
                 if pick is None and kind == "derecognition":
                     pick = _line(group[0], "modification_gain_loss", ZERO)
                     tl.append(pick)
+                if pick is None and kind == "slb_release":  # an exempt leaseback: the deferral leaves at its own rate, the rent takes the rest
+                    pick = next((x for x in tl if x["account"] == "lease_expense"), None)
                 if pick is None:
                     pick = next((x for x in tl if x["account"] in MONETARY), None) or max(tl, key=lambda x: abs(_signed(x)))
                 i = tl.index(pick)

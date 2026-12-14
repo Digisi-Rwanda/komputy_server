@@ -338,11 +338,13 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         if not ml.get("amount") or D(ml["amount"]) == 0:
             e[f"line{i}"] = f"Line {i + 1}: amount is required."
     exempt = is_exempt(v)
+    needs_rate = not exempt  # an exempt leaseback still needs one: what the leaseback is worth splits the gain (100(a))
     if v.event == "initial" and slb.facts(t) is not None:
         e.update(slb.errors(t))
-        if exempt:
-            e["slb"] = "A sale and leaseback can't use the short-term or low-value exemption: answer No to that question."
         s_ = slb.facts(t) or {}
+        if exempt and not s_.get("isSale"):
+            e["slb"] = ("When the transfer isn't a sale there is no leaseback to exempt: the asset stays on your books and the rent "
+                        "repays the proceeds (IFRS 16.103). Answer No to the short-term or low-value question.")
         if ent and lease.currency != ent.currency:  # IAS 21.21: the carrying amount stays in the functional currency
             if s_.get("isSale") and not D(s_.get("carryingRate")) > 0:
                 e["slbRate"] = f"Enter the exchange rate on the date of sale: {ent.currency} for one {lease.currency}."
@@ -356,8 +358,10 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
                 e["slb"] = "Under IFRS for SMEs the sale is always recognised (20.32): only whether the leaseback is a finance or operating lease changes the profit."
             elif D(s.get("repurchasePrice")) > 0:
                 e["slb"] = "A sale and leaseback with a repurchase price isn't built for IFRS for SMEs yet. Record this one outside Komputy for now."
+        elif exempt and s_.get("isSale"):
+            needs_rate = True
     rate = v.rate or {}
-    if not exempt:
+    if needs_rate:
         if not rate.get("value"):
             e["rate"] = "Discount rate is required."
         elif D(rate["value"]) <= 0 or D(rate["value"]) > Decimal("0.4"):
