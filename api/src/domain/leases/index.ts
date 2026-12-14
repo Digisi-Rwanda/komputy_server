@@ -34,6 +34,7 @@ export const RESOLUTIONS = [
   "event",
   "not_lease",
   "accepted",
+  "variable",
 ] as const;
 export type SetupKind = (typeof SETUP_KINDS)[number];
 export type Step = {
@@ -250,7 +251,7 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   restoration_provision: "Restoration provision", idc_clearing: "Initial direct costs clearing", incentive_receivable: "Lease incentive received",
   modification_gain_loss: "Gain / loss on lease modification", lease_expense: "Lease expense (exempt leases)",
   slb_asset: "Asset sold in sale and leaseback (carrying amount)", slb_financing: "Sale and leaseback financing", slb_interest: "Interest expense: sale and leaseback financing", slb_gain: "Gain / loss on sale and leaseback", slb_deferred_gain: "Deferred gain on sale and leaseback", slb_deferred_loss: "Deferred loss on sale and leaseback",
-  fx_gain_loss: "Exchange differences: leases",
+  fx_gain_loss: "Exchange differences: leases", variable_lease_expense: "Variable lease expense (not in the liability)",
 };
 
 /**

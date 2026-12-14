@@ -8,11 +8,16 @@ import { OutboxService } from "@/core/db/outbox";
 import { tenantScoped } from "@/core/db/tenant";
 import { TxService } from "@/core/db/tx";
 import type { SessionUser } from "@/core/http/context";
-import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseSetupVersions, leaseVersions } from "@/db/schema";
+import { leaseActualPayments, leaseBooks, leaseCloseRuns, leaseCounterparties, leaseEntities, leaseJournalBatches, leaseJournalLines, leasePeriods, leasePostedBalances, leases, leaseSetupVersions, leaseVersions } from "@/db/schema";
 import { ACCOUNT_LABELS, allStepsDoneExceptPost, completeStepState, initialSteps, isIsoDate, monthEnd, monthKeys, nextMonthKey, runDecision, sourceChecksumText, STEPS, type RunState, type Step } from "@/domain/leases";
 import { audit, entityOf, inForceOn, iso, leaseForbidden, leaseInvalid, leaseNotFound, need, notify, parseCsv, rows, setupVersions, tid } from "../common";
 
 type CloseRow = typeof leaseCloseRuns.$inferSelect;
+/** A CTE body: each currency's average rate for the month (cur, avg), from fx setup rates. */
+const averages = (rates: unknown[], period: string) =>
+  sql`select upper(x->>'currency') as cur, (x->>'average')::numeric as avg from jsonb_array_elements(${JSON.stringify(rates)}::jsonb) x where x->>'month' = ${period}`;
+/** Journal lines written when a batch is approved, from the bank payments; the books never hold them. */
+const APPROVAL_KINDS = ["fx_paid", "variable"] as const;
 const pl = (n: number, one: string, many: string) => (n > 1 ? many : one);
 
 /**
@@ -68,24 +73,34 @@ export class LeasesCloseService {
       const p = await this.period(tx, t, key);
       const c = await this.close(tx, t, key);
       const b = await this.batch(tx, t, c?.batchId ?? null);
+      const home = (await entityOf(tx, t))?.currency ?? "";
       const pays = c ? await rows<Record<string, string | null>>(tx, sql`
         select p.id, p.date::text as date, p.vendor, p.amount::text as amount, p.reference, p.lease_id, l.code as lease_code, p.expected::text as expected, p.currency, p.expected_functional::text as expected_functional, p.paid_in, p.match, p.resolution, p.resolution_note, p.resolved_by
         from ${leaseActualPayments} p left join ${leases} l on l.id = p.lease_id where p.close_id = ${c.id} and p.tenant_id = ${t} order by p.date`) : [];
       const steps = (c?.steps as Step[]) ?? initialSteps();
       const issues: Record<string, { errors: string[]; warnings: string[] }> = {};
-      if (c) for (const s of steps) issues[s.id] = s.status === "locked" ? { errors: [], warnings: [] } : await this.stepIssues(tx, t, c, s.id);
+      // a locked month reconciled before it could be locked; recomputing it now would add its own lines, already in the
+      // posted balances, a second time (and those of any later month), so it shows no live checks
+      const live = p.status !== "locked";
+      if (c) for (const s of steps) issues[s.id] = s.status === "locked" || !live ? { errors: [], warnings: [] } : await this.stepIssues(tx, t, c, s.id);
       return {
         period: key, periodStatus: p.status, started: !!c, startedBy: c?.startedBy ?? null, startedAt: iso(c?.startedAt), steps, batchId: b?.id ?? null, batchCode: b?.code ?? null, batchStatus: b?.status ?? null,
         payments: pays.map((x) => ({ id: x.id!, date: x.date!, vendor: x.vendor!, amount: x.amount!, reference: x.reference!, leaseId: x.lease_id, leaseCode: x.lease_code, expected: x.expected, currency: x.currency, expectedFunctional: x.expected_functional, paidIn: x.paid_in, match: x.match!, resolution: x.resolution, resolutionNote: x.resolution_note, resolvedBy: x.resolved_by })),
+        // in the functional currency: a payment in a lease currency at the rate its expected amount was translated at, any
+        // other bank line in another currency at the month's average rate
         paymentsTotal: c ? (await rows<{ s: string }>(tx, sql`
+          with r as (${averages(await this.fxRates(tx, t, c.period), c.period)})
           select round(coalesce(sum(case when currency is not null and paid_in = currency and expected_functional is not null and expected <> 0
-                                     then amount * expected_functional / expected else amount end), 0), 2)::text as s
+                                       then amount * expected_functional / expected
+                                     when ${home} <> '' and coalesce(paid_in, '') not in ('', ${home}) then amount * (select avg from r where r.cur = upper(paid_in))
+                                     else amount end), 0), 2)::text as s
           from ${leaseActualPayments} where close_id = ${c.id} and tenant_id = ${t}`))[0].s : "0",
         paymentsFx: c ? (await rows<{ s: string }>(tx, sql`
           select coalesce(sum(p.amount - p.expected_functional), 0)::numeric(20,2)::text as s from ${leaseActualPayments} p
           where p.close_id = ${c.id} and p.tenant_id = ${t} and p.match = 'matched' and p.currency is not null and p.expected_functional is not null
             and p.paid_in = (select currency from ${leaseEntities} where tenant_id = ${t} limit 1) and p.currency <> p.paid_in`))[0].s : "0.00",
-        issues, reconciliations: c ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
+        paymentsVariable: c ? (await this.variableRent(tx, t, c)).reduce((s, v) => s + Number(v.amount ?? 0), 0).toFixed(2) : "0.00",
+        issues, reconciliations: c && live ? await this.reconciliations(tx, t, c) : [], sourceChecksum: await sourceChecksum(tx, t),
       };
     });
   }
@@ -265,6 +280,7 @@ export class LeasesCloseService {
         if (!b) throw leaseInvalid("Generate the journal batch first.");
         if (b.createdBy === u.id) throw leaseForbidden("You generated this batch, so someone else must approve it.");
         await this.addPaidFx(tx, t, c.id, b.id);
+        await this.addVariable(tx, t, c, b.id);
         await tenantScoped(tx, leaseJournalBatches, t).update({ status: "approved", approvedBy: u.id, approvedAt: new Date() }, eq(leaseJournalBatches.id, b.id));
       }
       await this.setSteps(tx, t, c, completeStepState(steps, sid, u.id, new Date().toISOString(), note, is.warnings.length > 0));
@@ -363,15 +379,36 @@ export class LeasesCloseService {
     });
   }
 
-  resolvePayment(u: SessionUser, key: string, pid: string, resolution: string, note: string) {
+  resolvePayment(u: SessionUser, key: string, pid: string, resolution: string, note: string, leaseId?: string) {
     need.prepare(u);
     const t = tid(u);
     if (!note.trim() && resolution !== "accepted") throw leaseInvalid("Add a short note.", "note");
     return this.tx.run(async (tx) => {
       const c = await this.close(tx, t, key);
       const [p] = c ? await tenantScoped(tx, leaseActualPayments, t).select(and(eq(leaseActualPayments.closeId, c.id), eq(leaseActualPayments.id, pid))) : [];
-      if (!p) throw leaseNotFound("Payment not found.");
-      await tenantScoped(tx, leaseActualPayments, t).update({ resolution, resolutionNote: note, resolvedBy: u.id }, eq(leaseActualPayments.id, p.id));
+      if (!p || !c) throw leaseNotFound("Payment not found.");
+      const b = await this.batch(tx, t, c.batchId);
+      if (b && b.status !== "draft") throw leaseInvalid("The journals for this month are approved. Reopen the month to change how a payment is resolved.");
+      let lid = p.leaseId;
+      if (resolution === "variable") {
+        if (p.leaseId && leaseId && leaseId !== p.leaseId) throw leaseInvalid("This payment is matched to another lease.", "leaseId");
+        lid = p.leaseId ?? leaseId ?? null;
+        if (!lid) {
+          // a bank line that matched no scheduled payment: the lease whose landlord it was paid to, when there is only one
+          const by = await rows<{ id: string }>(tx, sql`
+            select l.id from ${leases} l join ${leaseCounterparties} cp on cp.id = l.counterparty_id
+            where l.tenant_id = ${t} and lower(trim(cp.name)) = lower(trim(${p.vendor}))`);
+          if (by.length === 1) lid = by[0].id;
+        }
+        if (!lid) throw leaseInvalid("Pick the lease this variable rent is for.", "leaseId");
+        const [books] = await tenantScoped(tx, leaseBooks, t).select(eq(leaseBooks.leaseId, lid));
+        if (!books) throw leaseInvalid("That lease has no approved version yet.", "leaseId");
+        const home = (await entityOf(tx, t))?.currency ?? "";
+        const base = p.expected == null ? "0" : p.currency && p.currency !== home && p.paidIn === home ? (p.expectedFunctional ?? "0") : p.expected;
+        if (!(Number(p.amount) - Number(base) >= 0.01))
+          throw leaseInvalid("Variable rent is the part of a payment above the scheduled rent, and this payment isn't above it. Use Accrue the difference instead.");
+      }
+      await tenantScoped(tx, leaseActualPayments, t).update({ resolution, resolutionNote: note, resolvedBy: u.id, leaseId: lid }, eq(leaseActualPayments.id, p.id));
       await audit(tx, this.audit, "close.payment", "leases.close", key, { reference: p.reference, resolution }, note || undefined);
       return { ok: true as const };
     });
@@ -397,12 +434,61 @@ export class LeasesCloseService {
         ('cash_payable', greatest(-diff, 0), greatest(diff, 0))) x(account, debit, credit)`);
   }
 
-  /** Add (+1) or remove (-1) a batch's signed amounts to posted balances, in SQL. */
+  /**
+   * IFRS 16.27 and 38(b): rent that depends on sales or use is not in the lease liability; it is an expense in the period
+   * it relates to. A bank payment resolved as variable rent: the part above the scheduled rent it matched (all of it when
+   * it matched none), in the functional currency; paid in another currency, at the month's average rate (IAS 21.22).
+   * `amount` is null when that rate is missing.
+   */
+  /** The approved exchange rates in force at the month end, as fx setup data stores them. */
+  private async fxRates(tx: Tx, t: string, period: string) {
+    const v = inForceOn(await setupVersions(tx, t, "fx"), monthEnd(period));
+    return ((v?.data as { rates?: unknown[] } | undefined)?.rates ?? []) as unknown[];
+  }
+
+  private async variableRent(tx: Tx, t: string, c: CloseRow) {
+    const home = (await entityOf(tx, t))?.currency ?? "";
+    return rows<{ lease_id: string; reference: string; paid: string; amount: string | null }>(tx, sql`
+      with r as (${averages(await this.fxRates(tx, t, c.period), c.period)}),
+      p as (
+        select p.lease_id, p.reference, coalesce(nullif(p.paid_in, ''), nullif(${home}, ''), l.currency) as paid,
+               p.amount - case when p.expected is null then 0
+                               when p.currency is not null and p.currency <> ${home} and p.paid_in = ${home} then coalesce(p.expected_functional, 0)
+                               else p.expected end as over
+        from ${leaseActualPayments} p join ${leases} l on l.id = p.lease_id
+        where p.close_id = ${c.id} and p.tenant_id = ${t} and p.resolution = 'variable')
+      select p.lease_id, p.reference, p.paid,
+             (case when ${home} = '' or p.paid = ${home} then p.over else round(p.over * (select avg from r where r.cur = upper(p.paid)), 2) end)::numeric(20,2)::text as amount
+      from p order by p.reference`);
+  }
+
+  /** Variable rent into the batch when it is approved: lease expense against cash or payables, replacing any from an earlier approval. */
+  private async addVariable(tx: Tx, t: string, c: CloseRow, batchId: string) {
+    await tx.execute(sql`delete from ${leaseJournalLines} where batch_id = ${batchId} and tenant_id = ${t} and kind = 'variable'`);
+    const vs = await this.variableRent(tx, t, c);
+    const missing = vs.find((v) => v.amount == null);
+    if (missing) throw leaseInvalid(`Payment ${missing.reference} was paid in ${missing.paid} and there is no ${missing.paid} rate for ${c.period}. Add it in Settings under exchange rates.`);
+    for (const v of vs) {
+      if (Number(v.amount) <= 0) continue;
+      await tx.execute(sql`
+        insert into ${leaseJournalLines} (tenant_id, batch_id, lease_id, account, kind, debit, credit, catch_up)
+        values (${t}, ${batchId}, ${v.lease_id}, 'variable_lease_expense', 'variable', ${v.amount}::numeric, 0, false),
+               (${t}, ${batchId}, ${v.lease_id}, 'cash_payable', 'variable', 0, ${v.amount}::numeric, false)`);
+    }
+  }
+
+  /**
+   * Add (+1) or remove (-1) a batch's signed amounts to posted balances, in SQL. Posted balances are what the next batch
+   * compares the books with (books through P less posted through P-1), so lines written at approval that the books never
+   * hold (APPROVAL_KINDS: a realised exchange difference, variable rent) stay out: otherwise the next month would reverse
+   * them as a catch up.
+   */
   private applyLines(tx: Tx, t: string, batchId: string, sign: 1 | -1) {
     const signed = sign === 1 ? sql`sum(debit - credit)` : sql`sum(credit - debit)`;
     return tx.execute(sql`
       insert into ${leasePostedBalances} (tenant_id, lease_id, account, amount)
-      select tenant_id, lease_id, account, ${signed} from ${leaseJournalLines} where batch_id = ${batchId} and tenant_id = ${t} group by tenant_id, lease_id, account
+      select tenant_id, lease_id, account, ${signed} from ${leaseJournalLines}
+      where batch_id = ${batchId} and tenant_id = ${t} and kind not in (${sql.join(APPROVAL_KINDS.map((k) => sql`${k}`), sql`, `)}) group by tenant_id, lease_id, account
       on conflict (lease_id, account) do update set amount = ${leasePostedBalances.amount} + excluded.amount`);
   }
 

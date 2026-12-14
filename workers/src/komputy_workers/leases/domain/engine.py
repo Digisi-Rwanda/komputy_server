@@ -51,6 +51,8 @@ ACCOUNT_LABELS = {
     "slb_gain": "Gain / loss on sale and leaseback",
     "slb_deferred_gain": "Deferred gain on sale and leaseback",
     "slb_deferred_loss": "Deferred loss on sale and leaseback",
+    "fx_gain_loss": "Exchange differences: leases",
+    "variable_lease_expense": "Variable lease expense (not in the liability)",
 }
 
 

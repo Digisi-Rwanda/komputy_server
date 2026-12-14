@@ -183,6 +183,13 @@
       "when": 1797251964764,
       "tag": "0025_fx_remeasurement_rule",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797252392226,
+      "tag": "0026_posted_without_approval_lines",
+      "breakpoints": true
     }
   ]
 }

@@ -75,7 +75,8 @@ def test_notes_add_up() -> None:
     assert _val(pl, "Interest on lease liabilities") == _val(liab, "Interest")
     assert _val(pl, "Depreciation of right-of-use assets") == -sum(_val(t, "Depreciation", len(t["columns"]) - 2) for t in rou[:1])
     assert _val(pl, "Short-term lease expense") == Decimal("281578.95")  # 214 of 304 days of 10 x 40,000, straight line
-    assert next(r for r in pl["rows"] if r["label"].startswith("Variable"))["values"] == [NOT_RECORDED, NOT_RECORDED]
+    assert next(r for r in pl["rows"] if r["label"].startswith("Variable"))["values"] == ["0.00", "0.00"]  # none resolved at month-end
+    assert next(r for r in pl["rows"] if r["label"].startswith("Income from subleasing"))["values"] == [NOT_RECORDED, NOT_RECORDED]
 
     cash = _note(pack, "cash")["tables"][0]
     assert _val(cash, "Short-term and low-value lease payments") == Decimal("280000.00")  # 7 payments in arrears, Jun-Dec
@@ -136,3 +137,17 @@ def test_smes_notes() -> None:
     assert all(c["status"] == "included" for c in pack["checklist"])
     assert "Section 20" in _note(pack, "policy")["text"][0]
     assert workbook(pack)[:2] == b"PK"
+
+
+def test_variable_rent_reaches_profit_or_loss_and_cash() -> None:
+    """53(e) and 53(g): bank payments resolved as variable rent at month-end are an expense, and lease cash, of their year."""
+    l1 = {**_lease("L1", "property", "2024-07-01", "2029-06-30", "1000000"), "variable": {"2026-03": Decimal("150000.00"), "2025-11": Decimal("40000.00")}}
+    s1 = {**_short("S1", "2026-06-01", "2027-03-31", "40000"), "variable": {"2026-08": Decimal("5000.00")}}  # an exempt lease's turnover rent too
+    pack = build([l1, s1], "2026-12", 1, "RWF", {"shortTermClasses": ["vehicles"], "lowValueElection": False}, list(ITEMS), "Acme Ltd")
+    pl = _note(pack, "pl")["tables"][0]
+    assert next(r for r in pl["rows"] if r["label"].startswith("Variable"))["values"] == ["155000.00", "40000.00"]
+    cash = _note(pack, "cash")["tables"][0]
+    assert _val(cash, "Variable lease payments") == Decimal("155000.00") and _val(cash, "Variable lease payments", 1) == Decimal("40000.00")
+    principal, interest, exempt = (_val(cash, x) for x in ("Principal portion of lease payments", "Interest portion of lease payments", "Short-term and low-value lease payments"))
+    assert _val(cash, "Total cash outflow for leases") == principal + interest + exempt + Decimal("155000.00")
+    assert {c["item"]: c["status"] for c in pack["checklist"]}["variable_expense"] == "included"

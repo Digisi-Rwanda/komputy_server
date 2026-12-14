@@ -1,8 +1,8 @@
 """IFRS 16 disclosure notes (lessee): the notes a company puts in its financial statements, built from the same monthly
 schedules as the journals, for the financial year to the reporting month with the year before as comparative.
 
-`build` is pure (tested); `notes` loads the data. Amounts Komputy doesn't record (variable payments outside the liability,
-sublease income, sale and leaseback) are listed as such, never shown as nil. Which items a complete pack needs comes from
+`build` is pure (tested); `notes` loads the data. Amounts Komputy doesn't record (sublease income) are listed as such, never shown as nil.
+Variable lease payments are the bank payments resolved as variable rent at month-end, posted. Which items a complete pack needs comes from
 the IFRS rulebook in force (rule "disclosures"), so an approved amendment to the disclosure list changes the checklist.
 """
 
@@ -30,7 +30,7 @@ ITEMS: dict[str, tuple[str, str, str]] = {
     "interest_expense": ("Interest on lease liabilities", "53(b)", "pl"),
     "short_term_expense": ("Short-term lease expense", "53(c)", "pl"),
     "low_value_expense": ("Low-value lease expense", "53(d)", "pl"),
-    "variable_expense": ("Variable lease payments not in the liability", "53(e)", ""),
+    "variable_expense": ("Variable lease payments not in the liability", "53(e)", "pl"),
     "sublease_income": ("Income from subleasing", "53(f)", ""),
     "total_cash_outflow": ("Total cash outflow for leases", "53(g)", "cash"),
     "rou_additions": ("Additions to right-of-use assets", "53(h)", "rou"),
@@ -101,6 +101,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
     pl: dict[str, Decimal] = defaultdict(lambda: D0)
     rates: list[tuple[Decimal, Decimal]] = []
     for lz in leases:
+        pl["variable"] += sum((v for m, v in lz.get("variable", {}).items() if start <= m <= end), D0)  # 53(e), any lease
         if lz["exempt"]:
             for m, amt in lz["expense"].items():
                 if start <= m <= end:
@@ -214,18 +215,20 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         _row("(Gain) or loss on modifications and early ends", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"]),
         *slb_pl(now, before),
         *([_row("Exchange differences on leases", now["pl"]["fx"], before["pl"]["fx"])] if now["pl"]["fx"] or before["pl"]["fx"] else []),
-        _row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED),
+        _row("Variable lease payments not in the liability", now["pl"]["variable"], before["pl"]["variable"]),
         _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
     ]
 
     # Cash (53(g)).
     def cash(w: dict) -> list[Decimal]:
-        pay, intr, exp = w["liab"]["payments"], w["liab"]["interest"], w["pl"]["exemptPaid"]
-        return [pay - intr, intr, exp, pay + exp]
+        pay, intr, exp, var = w["liab"]["payments"], w["liab"]["interest"], w["pl"]["exemptPaid"], w["pl"]["variable"]
+        return [pay - intr, intr, exp, var, pay + exp + var]
     cn, cb = cash(now), cash(before)
     cash_rows = [
         _row("Principal portion of lease payments", cn[0], cb[0]), _row("Interest portion of lease payments", cn[1], cb[1]),
-        _row("Short-term and low-value lease payments", cn[2], cb[2]), _row("Total cash outflow for leases", cn[3], cb[3], kind="total"),
+        _row("Short-term and low-value lease payments", cn[2], cb[2]),
+        *([_row("Variable lease payments", cn[3], cb[3])] if cn[3] or cb[3] else []),
+        _row("Total cash outflow for leases", cn[4], cb[4], kind="total"),
     ]
 
     # Maturity (58): undiscounted payments after the reporting date, reconciled to the liability.
@@ -309,7 +312,9 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         f = x18["cashFlows"]
         cash_rows = [
             _row(f"Principal portion of lease payments ({ACTIVITY18[f['principal']]})", cn[0], cb[0]), _row(f"Interest portion of lease payments ({ACTIVITY18[f['interest']]})", cn[1], cb[1]),
-            _row(f"Short-term and low-value lease payments ({ACTIVITY18[f['exempt']]})", cn[2], cb[2]), _row("Total cash outflow for leases", cn[3], cb[3], kind="total"),
+            _row(f"Short-term and low-value lease payments ({ACTIVITY18[f['exempt']]})", cn[2], cb[2]),
+            *([_row(f"Variable lease payments ({ACTIVITY18[f['exempt']]})", cn[3], cb[3])] if cn[3] or cb[3] else []),
+            _row("Total cash outflow for leases", cn[4], cb[4], kind="total"),
         ]
         cash_text = [
             f"Principal is presented in {ACTIVITY18[f['principal']]} (IAS 7.17(e)). Interest paid is presented in {ACTIVITY18[f['interest']]} "
@@ -401,6 +406,15 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         .group_by(jl.c.lease_id, jb.c.period)
     )).all():
         fx_paid[lid][month] += _d(amt)
+    # variable rent (53(e)): bank payments resolved as variable rent at month-end, posted (reversals net them out)
+    variable: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: D0))
+    for lid, month, amt in (await conn.execute(
+        select(jl.c.lease_id, jb.c.period, func.sum(jl.c.debit - jl.c.credit))
+        .select_from(jl.join(jb, jb.c.id == jl.c.batch_id))
+        .where(jl.c.tenant_id == tenant_id, jl.c.kind == "variable", jl.c.account == "variable_lease_expense", jb.c.status == "posted")
+        .group_by(jl.c.lease_id, jb.c.period)
+    )).all():
+        variable[lid][month] += _d(amt)
     out = []
     for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
         vs, b = versions.get(lz.id), books.get(lz.id)
@@ -469,7 +483,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 pass  # stays in its own currency; build() warns that it isn't translated
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})),
+            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"),
@@ -699,6 +713,7 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
     st, lv, gl = (now["pl"]["short_term"], before["pl"]["short_term"]), (now["pl"]["low_value"], before["pl"]["low_value"]), (-now["pl"]["gainLoss"], -before["pl"]["gainLoss"])
     intr = (now["liab"]["interest"], before["liab"]["interest"])
     fxd = (now["pl"].get("fx", D0), before["pl"].get("fx", D0))
+    var = (now["pl"].get("variable", D0), before["pl"].get("variable", D0))
     lines: list[tuple[str, list[dict], tuple[Decimal, Decimal] | None]] = [
         ("depreciation", [*[_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes], _row("Depreciation of right-of-use assets", *dep)], dep),
         ("short_term", [_row("Short-term lease expense", *st)], st),
@@ -706,7 +721,7 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
         ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),
         *[(k, [r], (_d(r["values"][0]), _d(r["values"][1]))) for k, r in zip(("gainLoss", "interest"), slb_pl(now, before, both=True), strict=True) if r is not None],
         *([("fx", [_row("Exchange differences on leases", *fxd)], fxd)] if any(fxd) else []),
-        ("variable", [_row("Variable lease payments not in the liability", NOT_RECORDED, NOT_RECORDED)], None),
+        ("variable", [_row("Variable lease payments not in the liability", *var)], var),
         ("interest", [_row("Interest on lease liabilities", *intr)], intr),
     ]
     total_label = {"operating": "Lease amounts in operating profit", "investing": "Lease amounts in the investing category", "financing": "Lease amounts in the financing category"}

@@ -83,3 +83,15 @@ def test_rulebook_drives_the_categories() -> None:
     pack = _pack("2027-12", params={"categories": {"short_term": "investing"}})
     labels = _labels(_note(pack, "pl")["tables"][0])
     assert labels.index("Investing category") < labels.index("Short-term lease expense") < labels.index("Financing category")
+
+
+def test_variable_rent_is_operating_under_ifrs18() -> None:
+    from komputy_workers.leases.disclosures import fy_first
+
+    l1 = {**_lease("L1", "property", "2025-01-01", "2030-12-31", "1000000"), "variable": {"2027-05": Decimal("70000.00")}}
+    x18 = ifrs18.status(fy_first("2027-12", 1), 1, None, None, None)
+    pack = build([l1], "2027-12", 1, "RWF", {"shortTermClasses": ["property"]}, list(ITEMS), "Acme Ltd", x18)
+    t = _note(pack, "pl")["tables"][0]
+    labels = _labels(t)
+    v, op = labels.index("Variable lease payments not in the liability"), labels.index("Lease amounts in operating profit")
+    assert v < op and t["rows"][v]["values"][0] == "70000.00"

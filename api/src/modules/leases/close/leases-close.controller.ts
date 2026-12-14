@@ -44,7 +44,7 @@ export class LeasesCloseController {
 
   @Patch(":period/payments/:pid")
   @Route({ auth: "user", permission: "leases.prepare", out: OkOut })
-  resolve(@Param("period") p: string, @Param("pid") pid: string, @Body() b: ResolveDto, @CurrentUser() u: SessionUser) { return this.svc.resolvePayment(u, p, pid, b.resolution, b.note); }
+  resolve(@Param("period") p: string, @Param("pid") pid: string, @Body() b: ResolveDto, @CurrentUser() u: SessionUser) { return this.svc.resolvePayment(u, p, pid, b.resolution, b.note, b.leaseId); }
 
   @Post(":period/lock")
   @Route({ auth: "user", permission: "leases.post", stepUp: true, out: OkOut })
