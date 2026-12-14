@@ -39,8 +39,14 @@ export class DecisionDto extends dto(z.object({ rev, approve: z.boolean(), text:
 export class RateOverrideDto extends dto(z.object({ rev, value: decimal, source: z.enum(["override", "implicit"]).default("override"), reason: z.string().max(2000) })) {}
 export class RateQueryDto extends dto(z.object({ start: z.string().max(10), end: z.string().max(10) })) {}
 export const EventIn = z.object({
-  rev, event: z.enum(["index", "term", "modification", "termination"]), effectiveDate: z.string().max(10), reason: z.string().max(2000).default(""),
+  rev, event: z.enum(["index", "term", "modification", "termination", "sublease"]), effectiveDate: z.string().max(10), reason: z.string().max(2000).default(""),
   newAmount: decimal.optional(), newEndDate: z.string().max(10).optional(), rate: obj.optional(), scopeDecrease: decimal.optional(), terminationPenalty: decimal.optional(),
+  // a sublease (IFRS 16 B58): the worker checks it and classifies it; classification is set only to differ from Komputy's suggestion
+  sublease: z.object({
+    sublessee: z.string().max(200), endDate: z.string().max(10), amount: decimal, frequency: z.enum(["monthly", "quarterly", "semiannual", "annual"]),
+    timing: z.enum(["advance", "arrears"]), share: decimal.default("1"), classification: z.enum(["finance", "operating"]).optional(),
+    classificationReason: z.string().max(2000).default(""),
+  }).strict().optional(),
 });
 export class EventDto extends dto(EventIn) {}
 export class AddEventDto extends dto(EventIn.extend({ approverId: z.string().max(26) })) {}
@@ -79,7 +85,7 @@ export const IdOut = z.object({ id: z.string() });
 export const CreatedOut = z.object({ id: z.string(), rev: z.number(), code: z.string() });
 export const RevOut = z.object({ rev: z.number() });
 export const CalcOut = z.object({ rev: z.number(), versionId: z.string(), liability: decimal.nullable(), rou: decimal.nullable(), checksOk: z.boolean(), computation: z.record(z.string(), z.unknown()).nullable() });
-export const PreviewOut = z.object({ ok: z.boolean(), segment: z.record(z.string(), z.unknown()).nullable(), journals: z.array(z.record(z.string(), z.unknown())) });
+export const PreviewOut = z.object({ ok: z.boolean(), segment: z.record(z.string(), z.unknown()).nullable(), journals: z.array(z.record(z.string(), z.unknown())), sublease: z.record(z.string(), z.unknown()).nullable() });
 export const OkOut = z.object({ ok: z.literal(true) });
 export const DupOut = z.array(z.object({ id: z.string(), code: z.string(), name: z.string() }));
 export const RateOut = z.object({ value: z.string(), source: z.literal("curve"), curveVersion: z.number().nullable(), termYears: z.number() });

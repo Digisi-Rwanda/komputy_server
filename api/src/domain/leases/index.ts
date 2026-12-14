@@ -28,7 +28,7 @@ export const STEPS = [
   "post",
 ] as const;
 export const SETUP_KINDS = ["policies", "curves", "gl", "fx"] as const;
-export const EVENTS = ["index", "term", "modification", "termination"] as const;
+export const EVENTS = ["index", "term", "modification", "termination", "sublease"] as const;
 export const RESOLUTIONS = [
   "accrue",
   "event",
@@ -252,6 +252,9 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   modification_gain_loss: "Gain / loss on lease modification", lease_expense: "Lease expense (exempt leases)",
   slb_asset: "Asset sold in sale and leaseback (carrying amount)", slb_financing: "Sale and leaseback financing", slb_interest: "Interest expense: sale and leaseback financing", slb_gain: "Gain / loss on sale and leaseback", slb_deferred_gain: "Deferred gain on sale and leaseback", slb_deferred_loss: "Deferred loss on sale and leaseback",
   fx_gain_loss: "Exchange differences: leases", variable_lease_expense: "Variable lease expense (not in the liability)",
+  sublease_receivable: "Net investment in subleases", sublease_accrued: "Sublease rent accrued (operating subleases)",
+  sublease_cash: "Cash / accounts receivable: sublease rent", sublease_income: "Sublease income (operating subleases)",
+  sublease_finance_income: "Finance income on subleases", sublease_gain_loss: "Gain / loss on finance subleases",
 };
 
 /**

@@ -159,6 +159,7 @@ class LeasesEventPreviewResult(BaseModel):
     segment: dict[str, Any] | None
     journals: list[dict[str, Any]]
     draft: dict[str, Any] | None
+    sublease: dict[str, Any] | None | None = None
 
 
 class LeasesGenerateJournalsPayload(BaseModel):

@@ -1139,7 +1139,7 @@ export class LeasesRegisterService {
       const { rev: _rev, ...event } = ev;
       const r = await this.py.run("leases.event_preview", { tenantId: t, leaseId, event, requestedBy: u.id });
       raiseEngineErrors(r.errors);
-      return { ok: r.ok, segment: r.segment, journals: r.journals };
+      return { ok: r.ok, segment: r.segment, journals: r.journals, sublease: r.sublease ?? null };
     })();
   }
 

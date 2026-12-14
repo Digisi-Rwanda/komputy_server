@@ -53,6 +53,12 @@ ACCOUNT_LABELS = {
     "slb_deferred_loss": "Deferred loss on sale and leaseback",
     "fx_gain_loss": "Exchange differences: leases",
     "variable_lease_expense": "Variable lease expense (not in the liability)",
+    "sublease_receivable": "Net investment in subleases",
+    "sublease_accrued": "Sublease rent accrued (operating subleases)",
+    "sublease_cash": "Cash / accounts receivable: sublease rent",
+    "sublease_income": "Sublease income (operating subleases)",
+    "sublease_finance_income": "Finance income on subleases",
+    "sublease_gain_loss": "Gain / loss on finance subleases",
 }
 
 
@@ -303,10 +309,11 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
             seg.liab_before = _liability_at(prev, inp["start"], comm, day_count)
             seg.rou_before = _rou_at(prev, inp["start"], comm, day_count)
             f = ONE if ev == "termination" else D(inp.get("scopeDecrease"))
-            seg.derec_liab = seg.liab_before * f
+            # a finance sublease passes on part of the right-of-use asset; the head lease's liability stays (B58(b))
+            seg.derec_liab = ZERO if ev == "sublease" else seg.liab_before * f
             seg.derec_rou = seg.rou_before * f
             seg.penalty = D(inp.get("terminationPenalty"))
-            gain = seg.derec_liab - seg.derec_rou - seg.penalty
+            gain = seg.derec_liab - seg.penalty - (ZERO if ev == "sublease" else seg.derec_rou)  # sublease.py books its gain
             seg.L0 = (
                 ZERO if ev == "termination" else pv_at(flows, inp["start"], rate, comm, day_count)
             )
@@ -522,9 +529,24 @@ def _pair(out: list[dict[str, Any]], base: dict[str, Any], dr: str, cr: str, amt
     out.append({**base, "account": c, "debit": "0.00", "credit": v})
 
 
+def sublet_by_month(rows: list[dict[str, Any]], segs: list[Segment]) -> dict[str, Decimal]:
+    """The right-of-use asset passed on to finance subleases each month, to the cent of the schedule: all of the
+    month's derecognition when only subleases start in it, else their own share rounded."""
+    out: dict[str, Decimal] = {}
+    for r in rows:
+        if not r["hasEvent"]:
+            continue
+        here = [s for s in segs[1:] if month_key(s.start) == r["month"]]
+        mine = sum((s.derec_rou for s in here if s.event == "sublease"), ZERO)
+        if mine:
+            out[r["month"]] = D(r["rouDerecognised"]) if all(s.event == "sublease" for s in here) else r2(mine)
+    return out
+
+
 def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     s0 = segs[0]
+    sublet = sublet_by_month(rows, segs)
     for r in rows:
 
         def base(kind: str, memo: str, r: dict[str, Any] = r) -> dict[str, Any]:
@@ -597,12 +619,14 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
         if r["hasEvent"]:
             # shortcut: derecognises ROU net against cost (no AD split); split it when the ERP needs gross movements.
             dl, dr_, pen = D(r["derecognised"]), D(r["rouDerecognised"]), D(r["penalty"])
+            sub = sublet.get(r["month"], ZERO)
             if dl or dr_ or pen:
-                gain = dl - dr_ - pen
+                gain = dl - (dr_ - sub) - pen
                 for acc, x, y in [
                     ("lease_liability", dl, ZERO),
                     ("rou_cost", ZERO, dr_),
                     ("cash_payable", ZERO, pen),
+                    ("sublease_gain_loss", sub, ZERO),
                     (
                         "modification_gain_loss",
                         -gain if gain < 0 else ZERO,
@@ -680,6 +704,14 @@ def integrity_checks(
     rou_out = total("depreciation") + total("rouDerecognised")
     tol = Decimal("0.005")
     extra = []
+    if rows and "subleaseNetInvestment" in rows[-1]:
+        extra.append({
+            "id": "sublease-zero",
+            "label": "Subleases: the net investment is repaid and accrued rent is settled by the end",
+            "ok": terminated or (D(rows[-1]["subleaseNetInvestment"]) == 0 and D(rows[-1]["subleaseAccrued"]) == 0),
+            "expected": "0.00",
+            "actual": rows[-1]["subleaseNetInvestment"],
+        })
     if segs and segs[0].slb is not None:
         fin_in = total("slbAdditions") + total("slbInterest")
         extra.append({
@@ -764,6 +796,10 @@ def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Comput
         lines = slb.initial_lines(s0.slb, s0.start, D(rows[0]["additions"]), D(rows[0]["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv)
         slb.schedule(s0.slb, rows, s0.start, day_count, lines[-1][2] - lines[-1][1])
     journals = build_journals(rows, segs)
+    if segs and segs[-1].terms.get("subleases"):
+        from komputy_workers.leases.domain import sublease
+
+        sublease.extend(rows, journals, segs[-1].terms, segs[0].start, day_count, sublet_by_month(rows, segs))
     checks = integrity_checks(rows, journals, segs)
     flows = build_cash_flows(segs[-1].terms) if segs else []
     return Computation(segs, rows, journals, checks, flows)

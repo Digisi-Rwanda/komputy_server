@@ -18701,6 +18701,9 @@
                                 "nullable": true,
                                 "type": "string",
                                 "pattern": "^-?\\d+(\\.\\d+)?$"
+                              },
+                              "onBooks": {
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -18727,7 +18730,8 @@
                               "currency",
                               "fxRate",
                               "liabilityHome",
-                              "rouHome"
+                              "rouHome",
+                              "onBooks"
                             ],
                             "additionalProperties": false
                           }
@@ -20961,12 +20965,18 @@
                             "type": "object",
                             "additionalProperties": {}
                           }
+                        },
+                        "sublease": {
+                          "nullable": true,
+                          "type": "object",
+                          "additionalProperties": {}
                         }
                       },
                       "required": [
                         "ok",
                         "segment",
-                        "journals"
+                        "journals",
+                        "sublease"
                       ],
                       "additionalProperties": false
                     }
@@ -27597,6 +27607,11 @@
                           "type": "string",
                           "pattern": "^-?\\d+(\\.\\d+)?$"
                         },
+                        "paymentsVariable": {
+                          "default": "0.00",
+                          "type": "string",
+                          "pattern": "^-?\\d+(\\.\\d+)?$"
+                        },
                         "issues": {
                           "type": "object",
                           "additionalProperties": {
@@ -27677,6 +27692,7 @@
                         "payments",
                         "paymentsTotal",
                         "paymentsFx",
+                        "paymentsVariable",
                         "issues",
                         "reconciliations",
                         "sourceChecksum"

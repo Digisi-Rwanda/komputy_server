@@ -61,6 +61,12 @@
           "object",
           "null"
         ]
+      },
+      "sublease": {
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [

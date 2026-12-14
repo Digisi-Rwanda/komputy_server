@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from komputy_workers.leases.disclosures import ITEMS, NOT_RECORDED, bal_at, build, current_portion, workbook
+from komputy_workers.leases.disclosures import ITEMS, bal_at, build, current_portion, workbook
 from komputy_workers.leases.domain.engine import build_cash_flows, compute, exempt_expense
 
 
@@ -76,7 +76,7 @@ def test_notes_add_up() -> None:
     assert _val(pl, "Depreciation of right-of-use assets") == -sum(_val(t, "Depreciation", len(t["columns"]) - 2) for t in rou[:1])
     assert _val(pl, "Short-term lease expense") == Decimal("281578.95")  # 214 of 304 days of 10 x 40,000, straight line
     assert next(r for r in pl["rows"] if r["label"].startswith("Variable"))["values"] == ["0.00", "0.00"]  # none resolved at month-end
-    assert next(r for r in pl["rows"] if r["label"].startswith("Income from subleasing"))["values"] == [NOT_RECORDED, NOT_RECORDED]
+    assert next(r for r in pl["rows"] if r["label"].startswith("Income from subleasing"))["values"] == ["0.00", "0.00"]  # no subleases
 
     cash = _note(pack, "cash")["tables"][0]
     assert _val(cash, "Short-term and low-value lease payments") == Decimal("280000.00")  # 7 payments in arrears, Jun-Dec
@@ -86,7 +86,7 @@ def test_notes_add_up() -> None:
     text = " ".join(_note(pack, "policy")["text"] + _note(pack, "judgements")["text"])
     assert "12 months or less of vehicles" in text and "11.00%" in text and "1 lease has extension" in text and "change with an index" in text
     status = {c["item"]: c["status"] for c in pack["checklist"]}
-    assert status["maturity_analysis"] == "included" and status["sublease_income"] == "manual"
+    assert status["maturity_analysis"] == "included" and status["sublease_income"] == "included"  # Komputy records subleases
 
 
 def test_current_portion_ignores_leases_not_yet_started() -> None:

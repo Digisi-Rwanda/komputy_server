@@ -13,6 +13,10 @@ first year (C3).
 - Cash flows (IAS 7 as amended by IFRS 18): principal in financing (17(e)); interest paid in financing (34A) unless the
   entity invests or finances customers as a main business and follows its profit or loss classification (34B-34D).
 - Expenses by function: right-of-use depreciation is part of the depreciation total in the single note (83(a)(i)).
+- Subleases: space sublet to someone else earns a return individually and largely independently of the entity's
+  other resources, like an investment property (53(c), B46(b)), so its rent, finance income and the gain or loss when it
+  is passed on are in the investing category by default (54, B47(a), (c), (g)). An entity whose main business is
+  investing in such assets classifies them in operating (55-58): the rulebook's category can say so.
 
 IFRS 18 doesn't apply to the IFRS for SMEs Accounting Standard.
 """
@@ -21,7 +25,7 @@ from typing import Any
 
 EFFECTIVE = "2027-01-01"
 DEFAULTS: dict[str, Any] = {
-    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing", "fx": "financing"},
+    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing", "fx": "financing", "sublease": "investing"},
     "cashFlows": {"principal": "financing", "interest": "financing", "exempt": "operating"},
 }
 CATEGORY = {"operating": "Operating category", "investing": "Investing category", "financing": "Financing category"}

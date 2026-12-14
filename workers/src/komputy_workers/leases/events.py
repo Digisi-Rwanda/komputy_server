@@ -3,7 +3,7 @@ from datetime import date
 from typing import Any
 
 from komputy_workers.contracts import LeasesEventPreviewPayload
-from komputy_workers.leases import sme
+from komputy_workers.leases import rules, sme
 from komputy_workers.leases.common import (
     D,
     chain_of,
@@ -18,19 +18,40 @@ from komputy_workers.leases.common import (
     validate_version,
     version_ns,
 )
+from komputy_workers.leases.domain import sublease
 from komputy_workers.leases.domain.dates import is_iso_date, month_key
 from komputy_workers.leases.domain.engine import compute
 from komputy_workers.runtime.db import tenant_tx
 from komputy_workers.runtime.registry import JobContext, job
 
 
-def event_version(vs: list[Any], ev: dict[str, Any]) -> tuple[Any, dict[str, str]]:
-    """S:734-772. Returns (unsaved version, field errors)."""
+def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75) -> tuple[Any, dict[str, str]]:
+    """S:734-772. Returns (unsaved version, field errors). A sublease (B58) is added to the terms with its classification."""
     last = chain_of(vs)[-1]
     terms = copy.deepcopy(last.terms)
     eff = ev.get("effectiveDate") or ""
     if not is_iso_date(eff):
         return None, {"effectiveDate": "Choose the effective date."}
+    subs = terms.get("subleases") or []
+    if ev.get("event") == "sublease":
+        s = ev.get("sublease") or {}
+        errs = sublease.errors(s, eff, terms, subs)
+        if errs:
+            return None, errs
+        rate = (last.rate or {}).get("value") or "0"  # 68: the head lease's discount rate
+        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct))
+        frac = sublease.rou_fraction(rec, subs)
+        terms["subleases"] = [*subs, rec]
+        return version_ns(
+            n=len(vs) + 1, event="sublease", effective_date=date.fromisoformat(eff),
+            reason=(ev.get("reason") or "").strip() or f"Sublease to {rec['sublessee']}",
+            terms=terms, assessment=copy.deepcopy(last.assessment), rate=last.rate, scope_decrease=frac,
+        ), {}
+    running = [x for x in subs if x["endDate"] >= eff]
+    if running and ev.get("event") == "termination":
+        return None, {"effectiveDate": f"The lease is sublet to {running[0]['sublessee']} until {running[0]['endDate']}. End or settle the sublease first."}
+    if running and ev.get("newEndDate") and is_iso_date(ev["newEndDate"]) and any(x["endDate"] > ev["newEndDate"] for x in running):
+        return None, {"endDate": "The lease would end before a sublease of it does. End the sublease first, or keep the later end date."}
     if ev.get("newAmount") and terms.get("paymentRule"):
         steps = [s for s in terms["paymentRule"].get("amountSteps") or [] if s["from"] < eff]
         terms["paymentRule"]["amountSteps"] = [*steps, {"from": eff, "amount": str(D(ev["newAmount"]))}]
@@ -89,7 +110,10 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         ch = chain_of(vs)
         if not ch or is_exempt(ch[0]):
             return {**empty, "errors": {"event": "Events apply to capitalised leases only."}}
-        v, errs = event_version(vs, payload.event)
+        if (payload.event or {}).get("event") == "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
+            return {**empty, "errors": {"event": "Subleases aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
+        major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
+        v, errs = event_version(vs, payload.event, major)
         if v is not None and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
             v.rate = await revised_rate(conn, lease, v)
         errs = errs or await validate_version(conn, lease, v, vs)
@@ -110,6 +134,15 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         "errors": {},
         "ok": c.ok,
         "segment": seg,
-        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition")],
+        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition", "sublease_initial")],
         "draft": draft_of(v),
+        **({"sublease": sublease_preview(c, v, month)} if v.event == "sublease" else {}),
     }
+
+
+def sublease_preview(c: Any, v: Any, month: str) -> dict[str, Any]:
+    """What the form shows before the sublease is saved: Komputy's classification and why, and the amounts it books."""
+    rec = v.terms["subleases"][-1]
+    row = next((r for r in c.rows if r["month"] == month), {})
+    return {**rec, "netInvestment": row.get("subleaseAdditions", "0.00"), "gain": row.get("subleaseGain", "0.00"),
+            "rouDerecognised": row.get("rouDerecognised", "0.00") if rec["classification"] == "finance" else "0.00"}

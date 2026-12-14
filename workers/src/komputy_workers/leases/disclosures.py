@@ -1,8 +1,9 @@
 """IFRS 16 disclosure notes (lessee): the notes a company puts in its financial statements, built from the same monthly
 schedules as the journals, for the financial year to the reporting month with the year before as comparative.
 
-`build` is pure (tested); `notes` loads the data. Amounts Komputy doesn't record (sublease income) are listed as such, never shown as nil.
-Variable lease payments are the bank payments resolved as variable rent at month-end, posted. Which items a complete pack needs comes from
+`build` is pure (tested); `notes` loads the data. Variable lease payments are the bank payments resolved as variable rent at month-end, posted. Subleases come from the
+head lease's schedule (domain/sublease.py): income from subleasing (53(f)) and, as an intermediate lessor, the
+lessor's amounts (90), changes in the net investment (93) and maturity analyses of rent to be received (94, 97). Which items a complete pack needs comes from
 the IFRS rulebook in force (rule "disclosures"), so an approved amendment to the disclosure list changes the checklist.
 """
 
@@ -17,7 +18,6 @@ from komputy_workers.leases import ifrs18
 from komputy_workers.leases.domain.dates import month_end
 
 D0 = Decimal("0")
-NOT_RECORDED = "Not recorded in Komputy"
 CLASS_LABEL = {
     "property": "Property", "land": "Land", "buildings": "Buildings", "vehicles": "Vehicles", "equipment": "Equipment",
     "it_equipment": "IT equipment", "machinery": "Machinery", "other": "Other",
@@ -31,7 +31,7 @@ ITEMS: dict[str, tuple[str, str, str]] = {
     "short_term_expense": ("Short-term lease expense", "53(c)", "pl"),
     "low_value_expense": ("Low-value lease expense", "53(d)", "pl"),
     "variable_expense": ("Variable lease payments not in the liability", "53(e)", "pl"),
-    "sublease_income": ("Income from subleasing", "53(f)", ""),
+    "sublease_income": ("Income from subleasing", "53(f)", "pl"),
     "total_cash_outflow": ("Total cash outflow for leases", "53(g)", "cash"),
     "rou_additions": ("Additions to right-of-use assets", "53(h)", "rou"),
     "sale_leaseback_gains": ("Gains or losses on sale and leaseback", "53(i)", "slb"),
@@ -100,6 +100,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
     liab: dict[str, Decimal] = defaultdict(lambda: D0)
     pl: dict[str, Decimal] = defaultdict(lambda: D0)
     rates: list[tuple[Decimal, Decimal]] = []
+    sub: dict[str, Decimal] = defaultdict(lambda: D0)
     for lz in leases:
         pl["variable"] += sum((v for m, v in lz.get("variable", {}).items() if start <= m <= end), D0)  # 53(e), any lease
         if lz["exempt"]:
@@ -121,11 +122,17 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
         liab["closing"] += bal_at(rows, end, "liabClosing")
         liab["current"] += current_portion(rows, end)
         liab["slbClosing"] += bal_at(rows, end, "slbClosing")
+        sub["niOpening"] += bal_at(rows, before, "subleaseNetInvestment")
+        sub["niClosing"] += bal_at(rows, end, "subleaseNetInvestment")
         for r in rows:
             if not start <= r["month"] <= end:
                 continue
             c["additions"] += _d(r.get("rouAdditions"))
-            c["modifications"] += _d(r.get("rouAdjustment")) - _d(r.get("rouDerecognised"))
+            sublet = _d(r.get("subleaseAdditions")) - _d(r.get("subleaseGain"))  # the asset passed on to a finance sublease
+            c["modifications"] += _d(r.get("rouAdjustment")) - _d(r.get("rouDerecognised")) + sublet
+            c["sublet"] += sublet
+            for k in ("subleaseIncome", "subleaseFinanceIncome", "subleaseGain", "subleaseAdditions", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseFxDiff"):
+                sub[k] += _d(r.get(k))
             c["depreciation"] += _d(r.get("depreciation"))
             for k in ("additions", "interest", "payments"):
                 liab[k] += _d(r.get(k))
@@ -139,8 +146,10 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             if _d(r.get("additions")) and lz["rate"] is not None:
                 rates.append((lz["rate"], _d(r.get("additions"))))
     total_add = sum((a for _, a in rates), D0)
+    pl["sublease"] = sub["subleaseIncome"] + sub["subleaseFinanceIncome"]  # 53(f)
+    pl["subleaseGain"] = sub["subleaseGain"]
     return {
-        "rou": rou, "liab": liab, "pl": pl,
+        "rou": rou, "liab": liab, "pl": pl, "sub": sub,
         "rate": (sum((r * a for r, a in rates), D0) / total_add) if total_add else None,
     }
 
@@ -173,6 +182,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     # Right-of-use assets by class (53(a), 53(h), 53(j)).
     classes = sorted(set(now["rou"]) | set(before["rou"]), key=lambda c: -now["rou"].get(c, {}).get("closing", D0))
     rou_tables = []
+    any_sublet = any(x.get("sublet") for w in (now, before) for x in w["rou"].values())
     for title, w in ((cols[0], now), (cols[1], before)):
         rc = [w["rou"].get(c) or defaultdict(lambda: D0) for c in classes]
         tot = lambda k, rc=rc: sum((x[k] for x in rc), D0)  # noqa: E731
@@ -183,6 +193,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
                 _row("Additions", *[x["additions"] for x in rc], tot("additions")),
                 _row("Modifications and remeasurements", *[x["modifications"] for x in rc], tot("modifications")),
                 _row("Depreciation", *[-x["depreciation"] for x in rc], -tot("depreciation")),
+                *([_row("Passed to finance subleases", *[-x["sublet"] for x in rc], -tot("sublet"))] if any_sublet else []),
                 _row("Closing carrying amount", *[x["closing"] for x in rc], tot("closing"), kind="total"),
             ],
         })
@@ -216,7 +227,8 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         *slb_pl(now, before),
         *([_row("Exchange differences on leases", now["pl"]["fx"], before["pl"]["fx"])] if now["pl"]["fx"] or before["pl"]["fx"] else []),
         _row("Variable lease payments not in the liability", now["pl"]["variable"], before["pl"]["variable"]),
-        _row("Income from subleasing", NOT_RECORDED, NOT_RECORDED),
+        _row("Income from subleasing", now["pl"]["sublease"], before["pl"]["sublease"]),
+        *([_row("(Gain) or loss on finance subleases", -now["pl"]["subleaseGain"], -before["pl"]["subleaseGain"])] if now["pl"]["subleaseGain"] or before["pl"]["subleaseGain"] else []),
     ]
 
     # Cash (53(g)).
@@ -345,6 +357,9 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     slb_note = sale_leaseback_note(leases, prior_from, end_date, currency)
     if slb_note:
         notes.insert(4, slb_note)
+    sub_note = sublease_note(leases, now, before, cols, key, end_date, currency, applies18 and x18 is not None and x18["categories"].get("sublease", "investing"))
+    if sub_note:
+        notes.insert(notes.index(next(n for n in notes if n["id"] == "maturity")) + 1, sub_note)
     if applies18 and x18 and x18["firstYear"]:
         notes.append(transition18(x18, prior_end, db, before, cb))
     have = {n["id"] for n in notes}
@@ -371,6 +386,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     from datetime import date
 
     from komputy_workers.leases.close import books_of
+    from komputy_workers.leases.common import day_count
     from komputy_workers.leases.domain.engine import build_cash_flows
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
@@ -416,6 +432,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     )).all():
         variable[lid][month] += _d(amt)
     out = []
+    dc: str | None = None
     for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
         vs, b = versions.get(lz.id), books.get(lz.id)
         if not vs or b is None:
@@ -462,7 +479,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
                 paid[m] -= v
         rate = (last.rate or {}).get("value") if last.rate else None
-        rows, currency, fx_from = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None
+        rows, currency, fx_from, closing = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None, Decimal(1)
         if functional and lz.currency != functional and lz.currency in rates and key in rates[lz.currency]:
             r_ = rates[lz.currency]
             try:
@@ -478,15 +495,22 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                                 slb_gain[j["month"]] += _d(j["credit"]) - _d(j["debit"])
                 else:
                     rows = fx.rows_from(fx.translate(b.journals or [], r_, key, lz.currency), rows, key, r_[key][0])
+                    closing = r_[key][0]
                 currency, fx_from = functional, lz.currency
             except fx.MissingRate:
                 pass  # stays in its own currency; build() warns that it isn't translated
+        # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
+        subs = [s for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
+        sub_future: list[tuple[str, Decimal, Decimal, Decimal]] = []
+        if subs and not exempt:
+            dc = dc or await day_count(conn, tenant_id)
+            sub_future = sublease_future(b.rows or [], subs, (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
             "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
-            "slb": ((b.segments or [{}])[0] or {}).get("slb"),
+            "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future,
             "classification": getattr(b, "classification", None),
         })
     from komputy_workers.leases.sme import SMES, framework_of
@@ -714,6 +738,8 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
     intr = (now["liab"]["interest"], before["liab"]["interest"])
     fxd = (now["pl"].get("fx", D0), before["pl"].get("fx", D0))
     var = (now["pl"].get("variable", D0), before["pl"].get("variable", D0))
+    sub = (now["pl"].get("sublease", D0), before["pl"].get("sublease", D0))  # income: shown as a negative amount among expenses
+    sg = (now["pl"].get("subleaseGain", D0), before["pl"].get("subleaseGain", D0))
     lines: list[tuple[str, list[dict], tuple[Decimal, Decimal] | None]] = [
         ("depreciation", [*[_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes], _row("Depreciation of right-of-use assets", *dep)], dep),
         ("short_term", [_row("Short-term lease expense", *st)], st),
@@ -722,6 +748,8 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
         *[(k, [r], (_d(r["values"][0]), _d(r["values"][1]))) for k, r in zip(("gainLoss", "interest"), slb_pl(now, before, both=True), strict=True) if r is not None],
         *([("fx", [_row("Exchange differences on leases", *fxd)], fxd)] if any(fxd) else []),
         ("variable", [_row("Variable lease payments not in the liability", *var)], var),
+        *([("sublease", [_row("Income from subleasing", -sub[0], -sub[1])], (-sub[0], -sub[1]))] if any(sub) else []),
+        *([("sublease", [_row("(Gain) or loss on finance subleases", -sg[0], -sg[1])], (-sg[0], -sg[1]))] if any(sg) else []),
         ("interest", [_row("Interest on lease liabilities", *intr)], intr),
     ]
     total_label = {"operating": "Lease amounts in operating profit", "investing": "Lease amounts in the investing category", "financing": "Lease amounts in the financing category"}
@@ -734,8 +762,84 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
         for _, rows, _ in mine:
             out += rows
         out.append(_row(total_label[c], sum((a[0] for _, _, a in mine if a), D0), sum((a[1] for _, _, a in mine if a), D0), kind="total"))
-    out.append(_row("Income from subleasing", NOT_RECORDED, NOT_RECORDED))
+    if not any(sub):
+        out.append(_row("Income from subleasing", "0.00", "0.00"))
     return out
+
+
+def sublease_future(rows: list[dict], subs: list[dict], comm: str, dc: str, key: str, rate: Decimal = Decimal(1)) -> list[tuple[str, Decimal, Decimal, Decimal]]:
+    """The rent still to be received and the finance income still to be earned after month `key`, month by month, for
+    the subleases given (those started by the period end), at `rate` (the closing rate, when the notes translate the
+    lease). Recomputed from the subleases rather than read off the rows, which also carry a sublease signed for later."""
+    from komputy_workers.leases.domain import sublease
+
+    stub = [{"month": r["month"], "periodEnd": r["periodEnd"]} for r in sorted(rows, key=lambda r: r["month"])]
+    sublease.extend(stub, [], {"subleases": subs}, comm, dc, {})
+    cols = ("subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseFinanceIncome")
+    return [(r["month"], *(_d(r[c]) * rate for c in cols)) for r in stub if r["month"] > key]
+
+
+def sublease_note(leases: list[dict], now: dict, before: dict, cols: list[str], key: str, end_date: str, currency: str, category: str | bool) -> dict | None:
+    """The company as an intermediate lessor (IFRS 16.89-97): income by type (90), changes in the net investment in
+    finance subleases (93), and the undiscounted rent still to be received, by year (94 finance, 97 operating), the
+    finance part reconciled to the net investment."""
+    subs = [(lz, s) for lz in leases for s in (lz.get("subleases") or [])]
+    if not subs:
+        return None
+    a, b = now["sub"], before["sub"]
+    income = [
+        _row("Finance income on the net investment in finance subleases", a["subleaseFinanceIncome"], b["subleaseFinanceIncome"]),
+        _row("Gain or (loss) when the asset is passed to a finance sublease", a["subleaseGain"], b["subleaseGain"]),
+        _row("Lease income from operating subleases", a["subleaseIncome"], b["subleaseIncome"]),
+        _row("Income from subleasing (IFRS 16.53(f))", a["subleaseIncome"] + a["subleaseFinanceIncome"], b["subleaseIncome"] + b["subleaseFinanceIncome"], kind="total"),
+    ]
+    has_fx = bool(a["subleaseFxDiff"] or b["subleaseFxDiff"])
+    ni = [
+        _row("Opening", a["niOpening"], b["niOpening"], kind="total"),
+        _row("New finance subleases", a["subleaseAdditions"], b["subleaseAdditions"]),
+        _row("Finance income", a["subleaseFinanceIncome"], b["subleaseFinanceIncome"]),
+        _row("Rent received", -a["subleaseFinanceReceipts"], -b["subleaseFinanceReceipts"]),
+        *([_row("Exchange differences", a["subleaseFxDiff"], b["subleaseFxDiff"])] if has_fx else []),
+        _row("Closing", a["niClosing"], b["niClosing"], kind="total"),
+    ]
+    fin = {lbl: D0 for lbl, _ in BANDS}
+    op = {lbl: D0 for lbl, _ in BANDS}
+    unearned = D0
+    for lz in leases:
+        for m, fin_rent, op_rent, fin_income in lz.get("subFuture") or []:
+            band = next(lbl for lbl, lim in BANDS if months_apart(key, m) <= lim)
+            fin[band] += fin_rent
+            op[band] += op_rent
+            unearned += fin_income
+    tables = [{"title": "Amounts recognised in profit or loss", "columns": ["", *cols], "rows": income}]
+    if any(r["values"] != ["0.00", "0.00"] for r in ni):
+        tables.append({"title": "Net investment in finance subleases", "columns": ["", *cols], "rows": ni})
+    if any(fin.values()):
+        total = sum(fin.values(), D0)
+        tables.append({"title": "Finance subleases: rent to be received", "columns": ["", f"At {end_date}"], "rows": [
+            *[_row(lbl, v) for lbl, v in fin.items()],
+            _row("Total undiscounted rent to be received", total, kind="total"),
+            _row("Less: unearned finance income", -unearned),
+            _row("Net investment in finance subleases", total - unearned, kind="total"),
+        ]})
+    if any(op.values()):
+        tables.append({"title": "Operating subleases: rent to be received", "columns": ["", f"At {end_date}"], "rows": [
+            *[_row(lbl, v) for lbl, v in op.items()], _row("Total undiscounted rent to be received", sum(op.values(), D0), kind="total"),
+        ]})
+    text = []
+    for lz, s in subs:
+        share = _d(s.get("share") or "1")
+        part = "all" if share == 1 else f"{share * 100:.0f}%"
+        line = (f"{lz['code']} {lz['name']}: {part} of the space is sublet to {s['sublessee']} from {s['start']} to {s['endDate']}, "
+                f"classified as a {s['classification']} lease by reference to the right-of-use asset (IFRS 16.B58). {s.get('basis') or ''}")
+        if s.get("override"):
+            line += f" Komputy suggested {s['suggested']}; management classified it as {s['classification']}: {s['override']}"
+        text.append(line.strip())
+    text.append("A finance sublease's net investment is measured at the discount rate of the head lease (IFRS 16.68). The head lease's "
+                "liability is unchanged by a sublease: it stays in lease liabilities and its maturity analysis.")
+    if category:
+        text.append(f"Sublease income, finance income and gains or losses are presented in the {category} category (IFRS 18.53(c), 54, B46-B47).")
+    return {"id": "subleases", "title": "Subleases: the company as lessor", "refs": "IFRS 16.53(f), 89-97, B58", "text": text, "tables": tables}
 
 
 def transition18(x18: dict, prior_end: str, db: dict, before: dict, cb: list[Decimal]) -> dict:

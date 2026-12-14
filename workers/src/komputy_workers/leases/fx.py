@@ -10,7 +10,9 @@ The engine works in the lease's own currency. At month-end each journal line is 
   carrying amount in the lease currency; a remeasurement adjusts it at the rate of the remeasurement, down as well as
   up (IFRS 16.39 with IAS 21.21), so its historical rate becomes a blend of the layers;
 - the lease liability and the restoration provision are monetary (IAS 21.16), so at each month-end they are
-  retranslated at the closing rate (IAS 21.23(a)) and the difference goes to profit or loss (IAS 21.28).
+  retranslated at the closing rate (IAS 21.23(a)) and the difference goes to profit or loss (IAS 21.28); so are a
+  sublease's net investment (a receivable) and its accrued rent. Passing the asset to a finance sublease derecognises
+  it at its historical rate, and the sublease's gain or loss takes the difference.
 
 Rates are functional currency units per one unit of the lease currency, from the approved "fx" setup version:
 {source, rates: [{currency, month: "YYYY-MM", closing, average}]}.
@@ -24,7 +26,7 @@ from typing import Any
 
 from komputy_workers.leases.domain.engine import ZERO, D, r2, s2
 
-MONETARY = ("lease_liability", "restoration_provision", "slb_financing")  # the buyer's financing is a financial liability
+MONETARY = ("lease_liability", "restoration_provision", "slb_financing", "sublease_receivable", "sublease_accrued")  # financing and receivables are financial items
 HISTORICAL = ("rou_accdep", "depreciation_expense")
 DEFERRED = ("slb_deferred_gain", "slb_deferred_loss")  # IFRS for SMEs: deferred income, non-monetary, released as recognised
 FX_ACCOUNT = "fx_gain_loss"
@@ -113,7 +115,7 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
             if imbalance:
                 # a derecognition's gain or loss absorbs the gap between the historical and the current rate;
                 # anywhere else it is a rounding cent, which the liability takes and the closing rate trues up
-                pick = next((x for x in tl if x["account"] in ("modification_gain_loss", "slb_gain")), None)
+                pick = next((x for x in tl if x["account"] in ("modification_gain_loss", "slb_gain", "sublease_gain_loss")), None)
                 if pick is None and kind in ("derecognition", "remeasurement"):  # the asset's floor at zero (IFRS 16.39)
                     pick = _line(group[0], "modification_gain_loss", ZERO)
                     tl.append(pick)
@@ -146,6 +148,8 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
     out: list[dict[str, Any]] = []
     liab = rou = fin = deferred = ZERO
     has_slb, has_def = any("slbClosing" in r for r in rows), any("slbDeferred" in r for r in rows)
+    has_sub = any("subleaseNetInvestment" in r for r in rows)
+    ni = accrued = ZERO
     for r in rows:
         m = r["month"]
         if m > through:
@@ -166,6 +170,17 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
                 "slbPayments": s2(g[("slb_payment", "slb_financing")]), "slbFxDiff": s2(-g[("fx", "slb_financing")]), "slbClosing": s2(fin)} if has_slb else {}),
             **({"slbGain": s2(-acc("slb_gain")), "slbDeferred": s2(deferred)} if has_def else {}),
         }
+        if has_sub:
+            ni += acc("sublease_receivable")
+            accrued += acc("sublease_accrued")
+            slb_cols |= {
+                "subleaseIncome": s2(-acc("sublease_income")), "subleaseFinanceIncome": s2(-acc("sublease_finance_income")),
+                "subleaseFinanceReceipts": s2(-g[("sublease_receipt", "sublease_receivable")]),
+                "subleaseOperatingReceipts": s2(-g[("sublease_receipt", "sublease_income")]),
+                "subleaseAdditions": s2(g[("sublease_initial", "sublease_receivable")]), "subleaseGain": s2(-acc("sublease_gain_loss")),
+                "subleaseFxDiff": s2(g[("fx", "sublease_receivable")] + g[("fx", "sublease_accrued")]),
+                "subleaseNetInvestment": s2(ni), "subleaseAccrued": s2(accrued),
+            }
         out.append({**slb_cols,
             "month": m, "periodEnd": r["periodEnd"], "segment": r.get("segment", 0), "hasEvent": r.get("hasEvent", False),
             "liabOpening": s2(o_l), "liabClosing": s2(liab), "rouOpening": s2(o_r), "rouClosing": s2(rou),
