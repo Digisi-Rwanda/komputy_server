@@ -176,6 +176,13 @@
       "when": 1797249986496,
       "tag": "0024_journals_checksum",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797251964764,
+      "tag": "0025_fx_remeasurement_rule",
+      "breakpoints": true
     }
   ]
 }
