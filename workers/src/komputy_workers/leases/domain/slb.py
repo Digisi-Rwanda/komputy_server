@@ -33,7 +33,7 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 from komputy_workers.leases.domain.dates import add_days, days_between, month_key, next_month_key
-from komputy_workers.leases.domain.engine import CTX, ZERO, D, Flow, df, r2, s2, tau
+from komputy_workers.leases.domain.engine import BOUNDARY, CTX, ZERO, D, Flow, Point, df, month_end_at, pos, r2, s2, tau
 
 ROW_KEYS = ("slbGain", "slbAdditions", "slbInterest", "slbPayments", "slbClosing")
 
@@ -68,11 +68,13 @@ class SaleLeaseback:
     def at_commencement(self, comm: str) -> Decimal:
         return sum((f.amount for f in self.flows if f.at <= comm), ZERO)
 
-    def balance(self, s: str, comm: str, dc: str) -> Decimal:
-        """Amortised cost at instant s: the financing flows still to come, at the financing's rate."""
+    def balance(self, s: str | Point, comm: str, dc: str) -> Decimal:
+        """Amortised cost at instant s (every flow at it paid) or at a Point such as a month end: the financing flows
+        still to come, at the financing's rate."""
+        pt = s if isinstance(s, tuple) else (s, BOUNDARY)
         with localcontext(CTX):
-            ts = tau(comm, s, dc)
-            return sum((f.amount * df(self.rate, tau(comm, f.at, dc) - ts) for f in self.flows if f.at > s), ZERO)
+            ts = tau(comm, pt[0], dc)
+            return sum((f.amount * df(self.rate, tau(comm, f.at, dc) - ts) for f in self.flows if pos(f) > pt), ZERO)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -202,11 +204,11 @@ def schedule(sl: SaleLeaseback, rows: list[dict[str, Any]], comm: str, dc: str, 
         closing = ZERO
         for i, r in enumerate(rows):
             mk = r["month"]
-            a = comm if i == 0 else f"{mk}-01"
-            b = f"{next_month_key(mk)}-01"
+            a: Point = (comm, BOUNDARY) if i == 0 else month_end_at(f"{mk}-01")
+            b: Point = month_end_at(f"{next_month_key(mk)}-01")
             if i == len(rows) - 1:  # the last row takes whatever is still owed (a repurchase after the last month)
-                b = max(b, max((f.at for f in sl.flows), default=b))
-            paid = sum((f.amount for f in sl.flows if a < f.at <= b), ZERO)
+                b = (max(b[0], max((f.at for f in sl.flows), default=b[0])), BOUNDARY)
+            paid = sum((f.amount for f in sl.flows if a < pos(f) <= b), ZERO)
             add = r2(sl.balance(comm, comm, dc)) if i == 0 else ZERO
             payments = r2(paid_cum + paid) - r2(paid_cum)
             paid_cum += paid

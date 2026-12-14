@@ -33,10 +33,24 @@ from komputy_workers.leases.domain.dates import (
     months_between,
     next_month_key,
 )
-from komputy_workers.leases.domain.engine import CTX, ONE, ZERO, D, build_cash_flows, r2, s2, tau
+from komputy_workers.leases.domain.engine import (
+    BOUNDARY,
+    CTX,
+    ONE,
+    ZERO,
+    D,
+    Point,
+    build_cash_flows,
+    month_end_at,
+    pos,
+    r2,
+    s2,
+    tau,
+)
 
 FREQUENCIES = ("monthly", "quarterly", "semiannual", "annual")
 TIMINGS = ("advance", "arrears")
+BEFORE = -1  # before every payment at an instant: the start of a sublease, which counts rent received that day
 COLS = ("subleaseIncome", "subleaseFinanceIncome", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseAdditions", "subleaseGain")
 
 
@@ -63,7 +77,8 @@ def of_terms(terms: dict[str, Any]) -> list[Sublease]:
 
 
 def receipts(s: Sublease) -> list[Any]:
-    """The rent the sublessee pays, dated like the head lease's payments (instants: arrears on the day after)."""
+    """The rent the sublessee pays, dated like the head lease's payments, so each receipt falls in the month it is due
+    (engine.pos)."""
     return build_cash_flows({"commencementDate": s.start, "endDate": s.end,
                              "paymentRule": {"amount": str(s.amount), "frequency": s.frequency, "timing": s.timing}})
 
@@ -158,27 +173,30 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
             flows = receipts(s)
             last = add_days(s.end, 1)
 
-            def ni_at(x: str, flows: list[Any] = flows, s: Sublease = s) -> Decimal:
-                tx = tau(comm, x, dc)
-                return sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if f.at > x), ZERO)
+            def ni_at(x: Point, flows: list[Any] = flows, s: Sublease = s) -> Decimal:
+                tx = tau(comm, x[0], dc)
+                return sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if pos(f) > x), ZERO)
 
             total = sum((f.amount for f in flows), ZERO)
             days = Decimal(days_between(s.start, last))
             mk = month_key(s.start)
             while f"{mk}-01" < last and mk in exact:
                 nmk = next_month_key(mk)
-                a, b = max(f"{mk}-01", s.start), min(f"{nmk}-01", last)
-                got = sum((f.amount for f in flows if (a < f.at <= b) or (f.at == s.start and a == s.start)), ZERO)
+                # the net investment at the start includes rent received that day; months run month end to month end
+                first = mk == month_key(s.start)
+                a: Point = (s.start, BEFORE) if first else month_end_at(f"{mk}-01")
+                b: Point = (last, BOUNDARY) if last <= f"{nmk}-01" else month_end_at(f"{nmk}-01")
+                got = sum((f.amount for f in flows if a < pos(f) <= b), ZERO)
                 e = exact[mk]
                 if s.classification == "finance":
-                    opening = sum((f.amount * (ONE + s.rate) ** (tau(comm, s.start, dc) - tau(comm, f.at, dc)) for f in flows), ZERO) if a == s.start else ni_at(a)
-                    if a == s.start:
+                    opening = ni_at(a)
+                    if first:
                         e["subleaseAdditions"] += opening
                     e["subleaseFinanceIncome"] += ni_at(b) - opening + got
                     e["subleaseFinanceReceipts"] += got
                     closing_ni[mk] += ni_at(b)
                 else:
-                    e["subleaseIncome"] += total * Decimal(days_between(a, b)) / days
+                    e["subleaseIncome"] += total * Decimal(days_between(a[0], b[0])) / days
                     e["subleaseOperatingReceipts"] += got
                 mk = nmk
     # cumulative rounding, as the engine does, so every balance ties to the cent and runs off to zero

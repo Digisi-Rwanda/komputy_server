@@ -162,6 +162,27 @@ def build_cash_flows(t: dict[str, Any]) -> list[Flow]:
     return flows
 
 
+# ─── Where a payment falls against a month end ─────────────────────────────
+#
+# A payment is discounted from its instant `at`. One due at the start of a day (in advance, or a manual line that is not
+# end of day) has at == date; one due at the end of a day (in arrears) has at == date + 1. Both kinds can share an
+# instant with a month end: rent in advance due on 1 December and rent in arrears for November are both at 1 December
+# 00:00. A month end sits between them, so each lands in the month it is due: November's arrears rent in November and
+# December's advance rent in December, still owed in November's closing liability. A segment boundary (commencement,
+# an event's effective date) sits after both, as before: a payment due on the day an event takes effect is paid under
+# the terms it replaces, and one due on the commencement date is paid at commencement.
+END_OF_DAY, MONTH_END, START_OF_DAY, BOUNDARY = 0, 1, 2, 3
+Point = tuple[str, int]
+
+
+def pos(f: Flow) -> Point:
+    return (f.at, START_OF_DAY if f.date == f.at else END_OF_DAY)
+
+
+def month_end_at(s: str) -> Point:
+    return (s, MONTH_END)
+
+
 # ─── Time & discounting ────────────────────────────────────────────────────
 
 
@@ -210,7 +231,7 @@ class Segment:
     incentives: Decimal = ZERO
     restoration_pv: Decimal = ZERO
     slb: Any = None  # domain.slb.SaleLeaseback on segment 0 of a sale and leaseback
-    _idx: tuple[list[str], list[Decimal]] | None = field(default=None, repr=False)
+    _idx: tuple[list[Point], list[Decimal]] | None = field(default=None, repr=False)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -232,19 +253,21 @@ class Segment:
         }
 
 
-def _liability_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
-    """L(s) = (1+r)^τ(s) · Σ_{at_i > s} CF_i·(1+r)^-τ(at_i): one power per call."""
+def _liability_at(seg: Segment, s: str | Point, comm: str, dc: str) -> Decimal:
+    """L(s) = (1+r)^τ(s) · Σ_{pos_i > s} CF_i·(1+r)^-τ(at_i): one power per call. `s` is an instant (a segment
+    boundary: every payment at it is paid) or a Point, such as a month end."""
     with localcontext(CTX):
         if seg._idx is None:
-            w = [f.amount * df(seg.rate, tau(comm, f.at, dc)) for f in seg.flows]
+            flows = sorted(seg.flows, key=pos)
+            w = [f.amount * df(seg.rate, tau(comm, f.at, dc)) for f in flows]
             suffix = [ZERO] * (len(w) + 1)
             for i in range(len(w) - 1, -1, -1):
                 suffix[i] = suffix[i + 1] + w[i]
-            seg._idx = ([f.at for f in seg.flows], suffix)
-        ats, suffix = seg._idx
-        at = _max(s, seg.start)
-        lo = bisect.bisect_right(ats, at)
-        return suffix[lo] * (ONE + seg.rate) ** tau(comm, at, dc)
+            seg._idx = ([pos(f) for f in flows], suffix)
+        keys, suffix = seg._idx
+        pt = max(s if isinstance(s, tuple) else (s, BOUNDARY), (seg.start, BOUNDARY))
+        lo = bisect.bisect_right(keys, pt)
+        return suffix[lo] * (ONE + seg.rate) ** tau(comm, pt[0], dc)
 
 
 def _rou_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
@@ -366,6 +389,9 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
         while f"{mk}-01" < final:
             nmk = next_month_key(mk)
             m_start, m_end = _max(f"{mk}-01", comm), _min(f"{nmk}-01", final)
+            # a month runs from one month end to the next; commencement and the end of the lease are boundaries
+            p_start: Point = (m_start, BOUNDARY if m_start == comm else MONTH_END)
+            p_end: Point = (m_end, BOUNDARY if m_end == final else MONTH_END)
             row: dict[str, Any] = {c: ZERO for c in COLUMNS}
             row.update(month=mk, periodEnd=add_days(f"{nmk}-01", -1), segment=0, hasEvent=False)
             row["provisionUnwind"] = prov_at(m_end) - prov_at(m_start)
@@ -381,19 +407,19 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                     row["rouDerecognised"] += seg.derec_rou
                     row["gainLoss"] += seg.gain_loss
                     row["penalty"] += seg.penalty
-                a, b = _max(m_start, seg.start), _min(m_end, seg_end)
+                a, b = max(p_start, (seg.start, BOUNDARY)), min(p_end, (seg_end, BOUNDARY))
                 if a >= b:
                     continue
                 row["segment"] = i
-                paid = sum((f.amount for f in seg.flows if a < f.at <= b), ZERO)
+                paid = sum((f.amount for f in seg.flows if a < pos(f) <= b), ZERO)
                 row["payments"] += paid
                 row["interest"] += (
                     _liability_at(seg, b, comm, day_count)
                     - _liability_at(seg, a, comm, day_count)
                     + paid
                 )
-                row["depreciation"] += _rou_at(seg, a, comm, day_count) - _rou_at(
-                    seg, b, comm, day_count
+                row["depreciation"] += _rou_at(seg, a[0], comm, day_count) - _rou_at(
+                    seg, b[0], comm, day_count
                 )
             exact.append(row)
             mk = nmk
@@ -497,8 +523,8 @@ def current_split(segs: list[Segment], as_of: str, day_count: str) -> dict[str, 
     if s < comm:
         return {"current": "0.00", "nonCurrent": "0.00"}
     seg = _seg_at(segs, s)
-    now = _liability_at(seg, s, comm, day_count)
-    later = _liability_at(seg, add_months(s, 12), comm, day_count)
+    now = _liability_at(seg, month_end_at(s), comm, day_count)
+    later = _liability_at(seg, month_end_at(add_months(s, 12)), comm, day_count)
     return {"current": s2(now - later), "nonCurrent": s2(later)}
 
 
@@ -509,7 +535,7 @@ def maturity(segs: list[Segment], as_of: str) -> list[str]:
         return [s2(x) for x in out]
     s = add_days(as_of, 1)
     for f in _seg_at(segs, s).flows:
-        if f.at <= s:
+        if pos(f) <= month_end_at(s):
             continue
         m = months_between(s, f.at)
         i = 0 if m <= 12 else 1 if m <= 24 else 2 if m <= 60 else 3
