@@ -13,6 +13,10 @@ reference to the right-of-use asset, not the underlying asset (B58(b)):
 A sublease of a short-term head lease that is expensed under the exemption is always an operating lease (B58(a)): the
 head lease has no right-of-use asset to pass on, and its income sits beside the straight-line expense (exempt_books).
 
+A sublease that ends early ("ended", the first day the space is back) is settled that day. The net investment in a
+finance sublease becomes the carrying amount of the right-of-use asset that comes back (80(a)(ii)), and what is paid on
+leaving is a gain or loss. An operating sublease's income stops, and rent accrued or received ahead goes to income (87).
+
 A sublease is stored on the head lease's terms ("subleases") by the event that starts it, with its classification
 and the rate fixed then, so a later change to the head lease carries it forward unchanged. Amounts are in the lease's
 own currency; fx.py translates them like the head lease's journals.
@@ -40,6 +44,7 @@ from komputy_workers.leases.domain.dates import (
 from komputy_workers.leases.domain.engine import (
     BOUNDARY,
     CTX,
+    MONTH_END,
     ONE,
     ZERO,
     D,
@@ -55,7 +60,8 @@ from komputy_workers.leases.domain.engine import (
 FREQUENCIES = ("monthly", "quarterly", "semiannual", "annual")
 TIMINGS = ("advance", "arrears")
 BEFORE = -1  # before every payment at an instant: the start of a sublease, which counts rent received that day
-COLS = ("subleaseIncome", "subleaseFinanceIncome", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseAdditions", "subleaseGain")
+COLS = ("subleaseIncome", "subleaseFinanceIncome", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseAdditions", "subleaseGain",
+        "subleaseReturned", "subleaseEndFee")  # ended early: the net investment that becomes the asset again, and what was paid on leaving
 
 
 @dataclass
@@ -70,11 +76,14 @@ class Sublease:
     rate: Decimal
     sublessee: str
     escalation: Decimal = ZERO  # per cent a year, on each anniversary of the sublease
+    ended: str = ""  # ended early: the first day the space is back
+    end_fee: Decimal = ZERO  # paid by the sublessee on leaving; negative when paid to them
 
     @classmethod
     def of(cls, s: dict[str, Any]) -> Sublease:
         return cls(s["start"], s["endDate"], D(s["amount"]), s["frequency"], s["timing"], D(s.get("share") or "1"),
-                   s["classification"], D(s.get("rate") or "0"), s.get("sublessee") or "", D(s.get("escalationPct") or "0"))
+                   s["classification"], D(s.get("rate") or "0"), s.get("sublessee") or "", D(s.get("escalationPct") or "0"),
+                   s.get("ended") or "", D(s.get("endFee") or "0"))
 
 
 def of_terms(terms: dict[str, Any]) -> list[Sublease]:
@@ -88,6 +97,43 @@ def receipts(s: Sublease) -> list[Any]:
     if s.escalation:
         rule["escalation"] = {"type": "fixed_pct", "everyMonths": 12, "pct": str(s.escalation / 100)}
     return build_cash_flows({"commencementDate": s.start, "endDate": s.end, "paymentRule": rule})
+
+
+def last_day(s: dict[str, Any]) -> str:
+    """The last day the sublessee has the space."""
+    return add_days(s["ended"], -1) if s.get("ended") else s["endDate"]
+
+
+def net_investment(s: Sublease, flows: list[Any], x: Point, comm: str, dc: str) -> Decimal:
+    """The rent still to come after the point `x`, discounted to it."""
+    tx = tau(comm, x[0], dc)
+    return sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if pos(f) > x), ZERO)
+
+
+def returned(terms: dict[str, Any], on: str, comm: str, dc: str) -> Decimal:
+    """The right-of-use asset that comes back on `on`: the net investment in each finance sublease that ends early then,
+    immediately before it does (80(a)(ii)). Rent due that day isn't received any more, so it is part of it."""
+    with localcontext(CTX):
+        return sum((net_investment(s, receipts(s), (on, MONTH_END), comm, dc) for s in of_terms(terms)
+                    if s.ended == on and s.classification == "finance"), ZERO)
+
+
+def end_errors(subs: list[dict[str, Any]], index: Any, fee: Any, effective: str) -> dict[str, str]:
+    """Ending a sublease early: the form's checks."""
+    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(subs):
+        return {"event": "Choose which sublease ended."}
+    s = subs[index]
+    if s.get("ended"):
+        return {"event": f"The sublease to {s['sublessee']} already ended early, on {s['ended']}."}
+    if effective <= s["start"]:
+        return {"effectiveDate": f"The sublease started on {s['start']}: it can only end after that."}
+    if effective > s["endDate"]:
+        return {"effectiveDate": f"The sublease ends on {s['endDate']} anyway, so there is nothing to record."}
+    try:
+        D(fee or "0")
+    except ArithmeticError:
+        return {"endFee": "Enter what was paid on leaving as a number, or leave it empty."}
+    return {}
 
 
 def errors(s: dict[str, Any], effective: str, head: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, str]:
@@ -124,8 +170,8 @@ def errors(s: dict[str, Any], effective: str, head: dict[str, Any], others: list
     if not (0 < share <= 1):
         e["share"] = "The share sublet is more than 0% and at most 100% of the asset."
     elif not e.get("subleaseEnd"):
-        busy = sum((D(o.get("share") or "1") for o in others if o["start"] <= end and effective <= o["endDate"]), ZERO)
-        gone = sum((D(o.get("share") or "1") for o in others if o["classification"] == "finance"), ZERO)
+        busy = sum((D(o.get("share") or "1") for o in others if o["start"] <= end and effective <= last_day(o)), ZERO)
+        gone = sum((D(o.get("share") or "1") for o in others if o["classification"] == "finance" and not o.get("ended")), ZERO)
         if busy + share > 1 or gone + share > 1:
             e["share"] = "More of the asset would be sublet than you lease. Check the share against your other subleases."
     if s.get("classification") not in (None, "", "finance", "operating"):
@@ -171,10 +217,11 @@ def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, m
 
 def rou_fraction(new: dict[str, Any], earlier: list[dict[str, Any]]) -> Decimal | None:
     """The fraction of the right-of-use asset still on the books that a finance sublease takes off it: its share of
-    the asset over the share not already passed on by earlier finance subleases. None for an operating sublease."""
+    the asset over the share not already passed on by earlier finance subleases (one that ended early gave its share
+    back). None for an operating sublease."""
     if new["classification"] != "finance":
         return None
-    kept = 1 - sum((D(o.get("share") or "1") for o in earlier if o["classification"] == "finance"), ZERO)
+    kept = 1 - sum((D(o.get("share") or "1") for o in earlier if o["classification"] == "finance" and not o.get("ended")), ZERO)
     return min(D(new["share"]) / kept, ONE) if kept > 0 else ONE
 
 
@@ -195,9 +242,11 @@ def exempt_books(terms: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict
     return rows, journals
 
 
-def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: dict[str, Any], comm: str, dc: str, sublet_rou: dict[str, Decimal]) -> None:
+def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: dict[str, Any], comm: str, dc: str, sublet_rou: dict[str, Decimal],
+           returned_rou: dict[str, Decimal] | None = None) -> None:
     """Add each sublease's monthly amounts to the head lease's rows and journals. `sublet_rou` is the right-of-use
-    asset the engine derecognised for finance subleases, by month."""
+    asset the engine derecognised for finance subleases, by month, and `returned_rou` what came back to it when one
+    ended early (the engine books that entry; None: work it out here)."""
     subs = of_terms(terms)
     if not subs or not rows:
         return
@@ -209,18 +258,23 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
             last = add_days(s.end, 1)
 
             def ni_at(x: Point, flows: list[Any] = flows, s: Sublease = s) -> Decimal:
-                tx = tau(comm, x[0], dc)
-                return sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if pos(f) > x), ZERO)
+                return net_investment(s, flows, x, comm, dc)
 
             total = sum((f.amount for f in flows), ZERO)
             days = Decimal(days_between(s.start, last))
+            if s.ended:
+                last = s.ended
+            settled = ZERO  # an operating sublease: rent received less income so far
             mk = month_key(s.start)
-            while f"{mk}-01" < last and mk in exact:
+            while (f"{mk}-01" < last or (s.ended and f"{mk}-01" == last)) and mk in exact:
                 nmk = next_month_key(mk)
                 # the net investment at the start includes rent received that day; months run month end to month end
                 first = mk == month_key(s.start)
                 a: Point = (s.start, BEFORE) if first else month_end_at(f"{mk}-01")
-                b: Point = (last, BOUNDARY) if last <= f"{nmk}-01" else month_end_at(f"{nmk}-01")
+                b: Point = (last, BOUNDARY) if last <= f"{nmk}-01" and not s.ended else month_end_at(f"{nmk}-01")
+                leaving = bool(s.ended) and mk == month_key(s.ended)
+                if leaving:  # rent due before that day is received, rent due on it is not
+                    b = (s.ended, MONTH_END)
                 got = sum((f.amount for f in flows if a < pos(f) <= b), ZERO)
                 e = exact[mk]
                 if s.classification == "finance":
@@ -229,9 +283,18 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
                         e["subleaseAdditions"] += opening
                     e["subleaseFinanceIncome"] += ni_at(b) - opening + got
                     e["subleaseFinanceReceipts"] += got
-                    closing_ni[mk] += ni_at(b)
+                    if leaving:
+                        e["subleaseReturned"] += ni_at(b)
+                        e["subleaseEndFee"] += s.end_fee
+                    else:
+                        closing_ni[mk] += ni_at(b)
                 else:
-                    e["subleaseIncome"] += total * Decimal(days_between(a[0], b[0])) / days
+                    earned = total * Decimal(days_between(a[0], b[0])) / days
+                    if leaving:
+                        got += s.end_fee
+                        earned = settled + got  # what is accrued or received ahead goes to income (87)
+                    settled += got - earned
+                    e["subleaseIncome"] += earned
                     e["subleaseOperatingReceipts"] += got
                 mk = nmk
     # cumulative rounding, as the engine does, so every balance ties to the cent and runs off to zero
@@ -246,10 +309,12 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
             v[c] = r2(cum[c]) - r2(prev)
         opening_ni = ni
         ni = r2(closing_ni[m]) if any(x.classification == "finance" for x in subs) else ZERO
-        v["subleaseFinanceIncome"] = ni - opening_ni - v["subleaseAdditions"] + v["subleaseFinanceReceipts"]
+        if returned_rou is not None and (m in returned_rou or v["subleaseReturned"]):
+            v["subleaseReturned"] = r2(returned_rou.get(m, ZERO))  # to the cent of the asset's schedule
+        v["subleaseFinanceIncome"] = ni - opening_ni - v["subleaseAdditions"] + v["subleaseFinanceReceipts"] + v["subleaseReturned"]
         acc += v["subleaseIncome"] - v["subleaseOperatingReceipts"]
         gone = r2(sublet_rou.get(m, ZERO))
-        v["subleaseGain"] = v["subleaseAdditions"] - gone if v["subleaseAdditions"] or gone else ZERO
+        v["subleaseGain"] = (v["subleaseAdditions"] - gone if v["subleaseAdditions"] or gone else ZERO) + v["subleaseEndFee"]
         r.update({c: s2(v[c]) for c in COLS})
         r["subleaseNetInvestment"], r["subleaseAccrued"] = s2(ni), s2(acc)
         base = {"month": m, "date": r["periodEnd"]}
@@ -261,6 +326,7 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
         lines = [
             ("sublease_income", "Finance sublease: finance income", "sublease_receivable", "sublease_finance_income", v["subleaseFinanceIncome"]),
             ("sublease_receipt", "Finance sublease: rent received", "sublease_cash", "sublease_receivable", v["subleaseFinanceReceipts"]),
+            ("sublease_end", "Finance sublease ended early: paid on leaving", "sublease_cash", "sublease_gain_loss", v["subleaseEndFee"]),
             ("sublease_receipt", "Operating sublease: rent received", "sublease_cash", "sublease_income", v["subleaseOperatingReceipts"]),
             ("sublease_income", "Operating sublease: straight-line income", "sublease_accrued", "sublease_income", v["subleaseIncome"] - v["subleaseOperatingReceipts"]),
         ]

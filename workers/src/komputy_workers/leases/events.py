@@ -57,11 +57,24 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
             reason=(ev.get("reason") or "").strip() or f"Sublease to {rec['sublessee']}",
             terms=terms, assessment=copy.deepcopy(last.assessment), rate=last.rate, scope_decrease=frac,
         ), {}
-    running = [x for x in subs if x["endDate"] >= eff]
+    if ev.get("event") == "sublease_end":
+        x = ev.get("subleaseEnd") or {}
+        errs = sublease.end_errors(subs, x.get("index"), x.get("fee"), eff)
+        if errs:
+            return None, errs
+        i = x["index"]
+        terms["subleases"] = [{**s, "ended": eff, "endFee": str(D(x.get("fee") or "0"))} if j == i else s for j, s in enumerate(subs)]
+        return version_ns(
+            n=len(vs) + 1, event="sublease_end", effective_date=date.fromisoformat(eff),
+            reason=(ev.get("reason") or "").strip() or f"Sublease to {subs[i]['sublessee']} ended early",
+            terms=terms, assessment=copy.deepcopy(last.assessment), rate=last.rate, scope_decrease=None,
+        ), {}
+    running = [x for x in subs if sublease.last_day(x) >= eff]
     if running and ev.get("event") == "termination":
-        return None, {"effectiveDate": f"The lease is sublet to {running[0]['sublessee']} until {running[0]['endDate']}. End or settle the sublease first."}
-    if running and ev.get("newEndDate") and is_iso_date(ev["newEndDate"]) and any(x["endDate"] > ev["newEndDate"] for x in running):
-        return None, {"endDate": "The lease would end before a sublease of it does. End the sublease first, or keep the later end date."}
+        return None, {"effectiveDate": (f"The lease is sublet to {running[0]['sublessee']} until {sublease.last_day(running[0])}. Record that the sublease ended first: "
+                                         "press End early next to it on the lease's Summary. Both can happen on the same day.")}
+    if running and ev.get("newEndDate") and is_iso_date(ev["newEndDate"]) and any(sublease.last_day(x) > ev["newEndDate"] for x in running):
+        return None, {"endDate": "The lease would end before a sublease of it does. End the sublease first (End early, on the lease's Summary), or keep the later end date."}
     if ev.get("newAmount") and terms.get("paymentRule"):
         steps = [s for s in terms["paymentRule"].get("amountSteps") or [] if s["from"] < eff]
         terms["paymentRule"]["amountSteps"] = [*steps, {"from": eff, "amount": str(D(ev["newAmount"]))}]
@@ -134,6 +147,8 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         errs = errs or await validate_version(conn, lease, v, vs)
         if errs:
             return {**empty, "errors": errs}
+        if v.event == "sublease_end" and exemption != "none":
+            return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v), "sublease": end_preview(sublease.exempt_books(v.terms)[0], v)}
         if exemption != "none" and v.event != "sublease":  # no liability to remeasure: the rest of the rent is spread again
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
                     "expense": exempt_impact(segment_inputs(ch), segment_inputs([*ch, v]))}
@@ -156,10 +171,21 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         "errors": {},
         "ok": c.ok,
         "segment": seg,
-        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition", "sublease_initial")],
+        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition", "sublease_initial", "sublease_end")],
         "draft": draft_of(v),
         **({"sublease": sublease_preview(c, v, month)} if v.event == "sublease" else {}),
+        **({"sublease": end_preview(c.rows, v)} if v.event == "sublease_end" else {}),
     }
+
+
+def end_preview(rows: list[dict[str, Any]], v: Any) -> dict[str, Any]:
+    """What ending a sublease early does, for the form: the asset that comes back, and the gain, or the income of that month."""
+    eff = v.effective_date.isoformat()
+    rec = next(s for s in v.terms["subleases"] if s.get("ended") == eff)
+    row = next((r for r in rows if r["month"] == month_key(eff)), {})
+    before = next((r for r in reversed(rows) if r["month"] < month_key(eff)), {})
+    return {**rec, "netInvestment": row.get("subleaseReturned", "0.00"), "gain": row.get("subleaseEndFee", "0.00"), "rouDerecognised": "0.00",
+            "accruedBefore": before.get("subleaseAccrued", "0.00")}
 
 
 def sublease_preview(c: Any, v: Any, month: str) -> dict[str, Any]:

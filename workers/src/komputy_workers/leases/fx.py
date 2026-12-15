@@ -179,6 +179,7 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
                 "subleaseOperatingReceipts": s2(-g[("sublease_receipt", "sublease_income")]),
                 "subleaseAdditions": s2(g[("sublease_initial", "sublease_receivable")]), "subleaseGain": s2(-acc("sublease_gain_loss")),
                 "subleaseFxDiff": s2(g[("fx", "sublease_receivable")] + g[("fx", "sublease_accrued")]),
+                "subleaseReturned": s2(-g[("sublease_end", "sublease_receivable")]), "subleaseEndFee": s2(g[("sublease_end", "sublease_cash")]),
                 "subleaseNetInvestment": s2(ni), "subleaseAccrued": s2(accrued),
             }
         out.append({**slb_cols,
@@ -188,7 +189,7 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
             "payments": s2(g[("payment", "lease_liability")]), "remeasurement": s2(-g[("remeasurement", "lease_liability")]),
             "derecognised": s2(g[("derecognition", "lease_liability")]), "fxDiff": s2(-g[("fx", "lease_liability")]),
             "rouAdditions": s2(g[("initial", "rou_cost")]), "rouAdjustment": s2(g[("remeasurement", "rou_cost")]),
-            "depreciation": s2(-g[("depreciation", "rou_accdep")]), "rouDerecognised": s2(-g[("derecognition", "rou_cost")]),
+            "depreciation": s2(-g[("depreciation", "rou_accdep")]), "rouDerecognised": s2(-g[("derecognition", "rou_cost")] - g[("sublease_end", "rou_cost")]),
             "provisionUnwind": s2(-g[("unwind", "restoration_provision")]), "gainLoss": s2(-acc("modification_gain_loss")),
             "penalty": s2(-g[("derecognition", "cash_payable")]), "fxLoss": s2(acc(FX_ACCOUNT)),
         })

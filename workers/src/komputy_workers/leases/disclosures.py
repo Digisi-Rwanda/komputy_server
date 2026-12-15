@@ -131,10 +131,13 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             if not start <= r["month"] <= end:
                 continue
             c["additions"] += _d(r.get("rouAdditions"))
-            sublet = _d(r.get("subleaseAdditions")) - _d(r.get("subleaseGain"))  # the asset passed on to a finance sublease
-            c["modifications"] += _d(r.get("rouAdjustment")) - _d(r.get("rouDerecognised")) + sublet
+            # the asset passed on to a finance sublease, and what came back when one ended early
+            sublet = _d(r.get("subleaseAdditions")) - _d(r.get("subleaseGain")) + _d(r.get("subleaseEndFee"))
+            back = _d(r.get("subleaseReturned"))
+            c["modifications"] += _d(r.get("rouAdjustment")) - _d(r.get("rouDerecognised")) + sublet - back
             c["sublet"] += sublet
-            for k in ("subleaseIncome", "subleaseFinanceIncome", "subleaseGain", "subleaseAdditions", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseFxDiff"):
+            c["returned"] += back
+            for k in ("subleaseIncome", "subleaseFinanceIncome", "subleaseGain", "subleaseAdditions", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseFxDiff", "subleaseReturned"):
                 sub[k] += _d(r.get(k))
             c["depreciation"] += _d(r.get("depreciation"))
             for k in ("additions", "interest", "payments"):
@@ -186,6 +189,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     classes = sorted(set(now["rou"]) | set(before["rou"]), key=lambda c: -now["rou"].get(c, {}).get("closing", D0))
     rou_tables = []
     any_sublet = any(x.get("sublet") for w in (now, before) for x in w["rou"].values())
+    any_back = any(x.get("returned") for w in (now, before) for x in w["rou"].values())
     for title, w in ((cols[0], now), (cols[1], before)):
         rc = [w["rou"].get(c) or defaultdict(lambda: D0) for c in classes]
         tot = lambda k, rc=rc: sum((x[k] for x in rc), D0)  # noqa: E731
@@ -197,6 +201,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
                 _row("Modifications and remeasurements", *[x["modifications"] for x in rc], tot("modifications")),
                 _row("Depreciation", *[-x["depreciation"] for x in rc], -tot("depreciation")),
                 *([_row("Passed to finance subleases", *[-x["sublet"] for x in rc], -tot("sublet"))] if any_sublet else []),
+                *([_row("Returned from finance subleases that ended early", *[x["returned"] for x in rc], tot("returned"))] if any_back else []),
                 _row("Closing carrying amount", *[x["closing"] for x in rc], tot("closing"), kind="total"),
             ],
         })
@@ -487,7 +492,9 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         rate = (last.rate or {}).get("value") if last.rate else None
         rows, currency, fx_from, closing = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None, Decimal(1)
         # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
-        subs = [s for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
+        # and one that ended early after it was still running then
+        subs = [s if not s.get("ended") or s["ended"] <= month_end(key) else {k: v for k, v in s.items() if k not in ("ended", "endFee")}
+                for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
         sub_rows = sublease.exempt_books({**(last.terms or {}), "subleases": subs})[0] if subs and exempt else []
         sub_income = {r["month"]: _d(r["subleaseIncome"]) for r in sub_rows}
         sub_received = {r["month"]: _d(r["subleaseOperatingReceipts"]) for r in sub_rows}
@@ -800,7 +807,7 @@ def sublease_note(leases: list[dict], now: dict, before: dict, cols: list[str], 
     a, b = now["sub"], before["sub"]
     income = [
         _row("Finance income on the net investment in finance subleases", a["subleaseFinanceIncome"], b["subleaseFinanceIncome"]),
-        _row("Gain or (loss) when the asset is passed to a finance sublease", a["subleaseGain"], b["subleaseGain"]),
+        _row("Gain or (loss) on finance subleases", a["subleaseGain"], b["subleaseGain"]),
         _row("Lease income from operating subleases", a["subleaseIncome"], b["subleaseIncome"]),
         _row("Income from subleasing (IFRS 16.53(f))", a["subleaseIncome"] + a["subleaseFinanceIncome"], b["subleaseIncome"] + b["subleaseFinanceIncome"], kind="total"),
     ]
@@ -810,6 +817,7 @@ def sublease_note(leases: list[dict], now: dict, before: dict, cols: list[str], 
         _row("New finance subleases", a["subleaseAdditions"], b["subleaseAdditions"]),
         _row("Finance income", a["subleaseFinanceIncome"], b["subleaseFinanceIncome"]),
         _row("Rent received", -a["subleaseFinanceReceipts"], -b["subleaseFinanceReceipts"]),
+        *([_row("Ended early: the right-of-use asset came back", -a["subleaseReturned"], -b["subleaseReturned"])] if a["subleaseReturned"] or b["subleaseReturned"] else []),
         *([_row("Exchange differences", a["subleaseFxDiff"], b["subleaseFxDiff"])] if has_fx else []),
         _row("Closing", a["niClosing"], b["niClosing"], kind="total"),
     ]
@@ -843,10 +851,14 @@ def sublease_note(leases: list[dict], now: dict, before: dict, cols: list[str], 
         part = "all" if share == 1 else f"{share * 100:.0f}%"
         # B58(a): under a short-term head lease there is no right-of-use asset to classify by
         by = "" if s.get("fixed") else " by reference to the right-of-use asset (IFRS 16.B58)"
-        line = (f"{lz['code']} {lz['name']}: {part} of the space is sublet to {s['sublessee']} from {s['start']} to {s['endDate']}, "
+        line = (f"{lz['code']} {lz['name']}: {part} of the space {'was' if s.get('ended') else 'is'} sublet to {s['sublessee']} from {s['start']} to {s['endDate']}, "
                 f"classified as {'an' if s['classification'] == 'operating' else 'a'} {s['classification']} lease{by}. {s.get('basis') or ''}")
         if s.get("override"):
             line += f" Komputy suggested {s['suggested']}; management classified it as {s['classification']}: {s['override']}"
+        if s.get("ended"):
+            line = line.strip() + f" It ended early on {s['ended']}" + (
+                ", and the net investment on that day became the carrying amount of the right-of-use asset that came back (IFRS 16.80(a))."
+                if s["classification"] == "finance" else ", and the rent accrued or received ahead went to income (IFRS 16.87).")
         text.append(line.strip())
     text.append("A finance sublease's net investment is measured at the discount rate of the head lease (IFRS 16.68). The head lease's "
                 "liability is unchanged by a sublease: it stays in lease liabilities and its maturity analysis.")

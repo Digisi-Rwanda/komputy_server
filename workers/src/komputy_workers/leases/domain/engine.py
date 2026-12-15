@@ -279,6 +279,9 @@ def _rou_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
         return seg.R0 * (ONE - (ts - t0) / (t1 - t0))
 
 
+SUBLEASE_EVENTS = ("sublease", "sublease_end")  # they move the right-of-use asset, never the head lease's liability
+
+
 def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment]:
     """inputs: [{start, terms, rate, event, scopeDecrease?, terminationPenalty?}]"""
     from komputy_workers.leases.domain import slb
@@ -333,10 +336,14 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
             seg.rou_before = _rou_at(prev, inp["start"], comm, day_count)
             f = ONE if ev == "termination" else D(inp.get("scopeDecrease"))
             # a finance sublease passes on part of the right-of-use asset; the head lease's liability stays (B58(b))
-            seg.derec_liab = ZERO if ev == "sublease" else seg.liab_before * f
+            seg.derec_liab = ZERO if ev in SUBLEASE_EVENTS else seg.liab_before * f
             seg.derec_rou = seg.rou_before * f
+            if ev == "sublease_end":  # a finance sublease that ends early gives its share of the asset back (80(a)(ii))
+                from komputy_workers.leases.domain import sublease
+
+                seg.derec_rou = -sublease.returned(t, inp["start"], comm, day_count)
             seg.penalty = D(inp.get("terminationPenalty"))
-            gain = seg.derec_liab - seg.penalty - (ZERO if ev == "sublease" else seg.derec_rou)  # sublease.py books its gain
+            gain = seg.derec_liab - seg.penalty - (ZERO if ev in SUBLEASE_EVENTS else seg.derec_rou)  # sublease.py books its gain
             seg.L0 = (
                 ZERO if ev == "termination" else pv_at(flows, inp["start"], rate, comm, day_count)
             )
@@ -565,14 +572,29 @@ def sublet_by_month(rows: list[dict[str, Any]], segs: list[Segment]) -> dict[str
         here = [s for s in segs[1:] if month_key(s.start) == r["month"]]
         mine = sum((s.derec_rou for s in here if s.event == "sublease"), ZERO)
         if mine:
-            out[r["month"]] = D(r["rouDerecognised"]) if all(s.event == "sublease" for s in here) else r2(mine)
+            back = r2(-sum((s.derec_rou for s in here if s.event == "sublease_end"), ZERO))
+            out[r["month"]] = D(r["rouDerecognised"]) + back if all(s.event in SUBLEASE_EVENTS for s in here) else r2(mine)
+    return out
+
+
+def returned_by_month(rows: list[dict[str, Any]], segs: list[Segment]) -> dict[str, Decimal]:
+    """The right-of-use asset that came back each month because a finance sublease ended early, to the cent of the
+    schedule (its derecognition is negative there)."""
+    out: dict[str, Decimal] = {}
+    for r in rows:
+        if not r["hasEvent"]:
+            continue
+        here = [s for s in segs[1:] if month_key(s.start) == r["month"]]
+        mine = -sum((s.derec_rou for s in here if s.event == "sublease_end"), ZERO)
+        if mine:
+            out[r["month"]] = -D(r["rouDerecognised"]) if all(s.event == "sublease_end" for s in here) else r2(mine)
     return out
 
 
 def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     s0 = segs[0]
-    sublet = sublet_by_month(rows, segs)
+    sublet, returned = sublet_by_month(rows, segs), returned_by_month(rows, segs)
     for r in rows:
 
         def base(kind: str, memo: str, r: dict[str, Any] = r) -> dict[str, Any]:
@@ -645,7 +667,9 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
         if r["hasEvent"]:
             # shortcut: derecognises ROU net against cost (no AD split); split it when the ERP needs gross movements.
             dl, dr_, pen = D(r["derecognised"]), D(r["rouDerecognised"]), D(r["penalty"])
-            sub = sublet.get(r["month"], ZERO)
+            sub, back = sublet.get(r["month"], ZERO), returned.get(r["month"], ZERO)
+            dr_ += back
+            _pair(out, base("sublease_end", "Finance sublease ended early: the space comes back"), "rou_cost", "sublease_receivable", back)
             if dl or dr_ or pen:
                 gain = dl - (dr_ - sub) - pen
                 for acc, x, y in [
@@ -728,7 +752,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
 
     A change to a short-term lease makes it a new lease from that date (IFRS 16.7), so what is already expensed stays
     and the rest of the payments, as changed, is spread evenly over the term that is left."""
-    segs = [s for s in segs if s.get("event") != "sublease"]  # a sublease leaves the head lease's rent as it was
+    segs = [s for s in segs if s.get("event") not in SUBLEASE_EVENTS]  # a sublease leaves the head lease's rent as it was
     out: list[tuple[str, str, Decimal]] = []
     cum = ZERO
     with localcontext(CTX):
@@ -893,7 +917,7 @@ def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Comput
     if segs and segs[-1].terms.get("subleases"):
         from komputy_workers.leases.domain import sublease
 
-        sublease.extend(rows, journals, segs[-1].terms, segs[0].start, day_count, sublet_by_month(rows, segs))
+        sublease.extend(rows, journals, segs[-1].terms, segs[0].start, day_count, sublet_by_month(rows, segs), returned_by_month(rows, segs))
     checks = integrity_checks(rows, journals, segs)
     flows = build_cash_flows(segs[-1].terms) if segs else []
     return Computation(segs, rows, journals, checks, flows)

@@ -420,13 +420,14 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["effectiveDate"] = "Effective date is required."
         elif prev:
             prev_start = prev.effective_date.isoformat() if len(ch) > 1 else prev.terms["commencementDate"]
-            if eff <= prev_start:
+            # the whole space can go back on the day a sublease of it ends
+            if eff < prev_start or (eff == prev_start and prev.event != "sublease_end"):
                 e["effectiveDate"] = "Must be after the previous version's effective date."
             if eff > prev.terms["endDate"]:
                 e["effectiveDate"] = "Must be within the lease term."
         if not (v.reason or "").strip():
             e["reason"] = "Describe the change."
-        if exempt and v.event != "sublease":
+        if exempt and v.event not in ("sublease", "sublease_end"):
             e.update(await exempt_change_errors(conn, v, eff))
         if v.scope_decrease is not None and not (0 < v.scope_decrease < 1):
             e["scopeDecrease"] = "Enter a share between 0% and 100%."

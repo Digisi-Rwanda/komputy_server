@@ -14,7 +14,7 @@ type It = z.infer<typeof Item>;
 const SETUP_LABEL: Record<string, string> = { gl: "GL mapping", curves: "Rate curve", policies: "Policies" };
 /** "85101849.94" → "85,101,849.94": grouped from the decimal string, never through a float. */
 const grouped = (d: string) => { const [i, f] = String(d).split("."); return i.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (f ? `.${f}` : ""); };
-const EVENT_LABEL: Record<string, string> = { index: "Index change", term: "Term change", modification: "Modification", termination: "Termination", sublease: "Sublease" };
+const EVENT_LABEL: Record<string, string> = { index: "Index change", term: "Term change", modification: "Modification", termination: "Termination", sublease: "Sublease", sublease_end: "Sublease ended early" };
 
 /** Waiting for me (I'm the chosen approver / can review), submitted by me (in review or returned), done (decided by or for me). */
 @Injectable()

@@ -28,7 +28,7 @@ export const STEPS = [
   "post",
 ] as const;
 export const SETUP_KINDS = ["policies", "curves", "gl", "fx"] as const;
-export const EVENTS = ["index", "term", "modification", "termination", "sublease"] as const;
+export const EVENTS = ["index", "term", "modification", "termination", "sublease", "sublease_end"] as const;
 export const RESOLUTIONS = [
   "accrue",
   "event",

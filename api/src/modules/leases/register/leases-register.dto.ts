@@ -39,7 +39,7 @@ export class DecisionDto extends dto(z.object({ rev, approve: z.boolean(), text:
 export class RateOverrideDto extends dto(z.object({ rev, value: decimal, source: z.enum(["override", "implicit"]).default("override"), reason: z.string().max(2000) })) {}
 export class RateQueryDto extends dto(z.object({ start: z.string().max(10), end: z.string().max(10) })) {}
 export const EventIn = z.object({
-  rev, event: z.enum(["index", "term", "modification", "termination", "sublease"]), effectiveDate: z.string().max(10), reason: z.string().max(2000).default(""),
+  rev, event: z.enum(["index", "term", "modification", "termination", "sublease", "sublease_end"]), effectiveDate: z.string().max(10), reason: z.string().max(2000).default(""),
   newAmount: decimal.optional(), newEndDate: z.string().max(10).optional(), rate: obj.optional(), scopeDecrease: decimal.optional(), terminationPenalty: decimal.optional(),
   // a sublease (IFRS 16 B58): the worker checks it and classifies it; classification is set only to differ from Komputy's suggestion
   sublease: z.object({
@@ -47,6 +47,8 @@ export const EventIn = z.object({
     timing: z.enum(["advance", "arrears"]), share: decimal.default("1"), escalationPct: decimal.default("0"), classification: z.enum(["finance", "operating"]).optional(),
     classificationReason: z.string().max(2000).default(""),
   }).strict().optional(),
+  // a sublease that ended early: which one (its place in the lease's list) and what was paid on leaving (negative: paid to the sublessee)
+  subleaseEnd: z.object({ index: z.number().int().min(0).max(999), fee: decimal.default("0") }).strict().optional(),
 });
 export class EventDto extends dto(EventIn) {}
 export class AddEventDto extends dto(EventIn.extend({ approverId: z.string().max(26) })) {}
