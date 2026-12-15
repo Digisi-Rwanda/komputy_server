@@ -225,6 +225,13 @@
       "when": 1797345867452,
       "tag": "0031_short_term_rule_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797346604760,
+      "tag": "0032_sme_ended_early_rebuild",
+      "breakpoints": true
     }
   ]
 }
