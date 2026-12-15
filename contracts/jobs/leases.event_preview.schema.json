@@ -67,6 +67,12 @@
           "object",
           "null"
         ]
+      },
+      "expense": {
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [

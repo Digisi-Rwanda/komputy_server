@@ -257,6 +257,26 @@ async def short_term_errors(conn: AsyncConnection, cd: str, ed: str, a: dict[str
     return {}
 
 
+async def exempt_change_errors(conn: AsyncConnection, v: Any, eff: str) -> dict[str, str]:
+    """A change to an expensed lease. A modified or extended short-term lease is a new lease from that date (IFRS 16.7),
+    so it has to be short-term again, counted from then. An index-linked rent change was agreed at the start (no new
+    lease), and a low-value asset stays one whatever the term."""
+    t = v.terms or {}
+    if t.get("saleLeaseback"):
+        return {"event": "Changes to an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
+    end = t.get("endDate")
+    if v.event == "termination" or not is_iso_date(eff) or not is_iso_date(end):
+        return {}
+    if end < eff:
+        return {"endDate": "The new end date is before the date of the change. To stop the lease then, record it as ended early."}
+    if exemption_of(v.assessment) == "short_term" and v.event in ("term", "modification"):
+        errs = await short_term_errors(conn, eff, end, v.assessment or {})
+        if errs:
+            return {"endDate": (f"This change makes it a new lease from {eff} (IFRS 16.7), and it no longer qualifies to be expensed. "
+                                f"{errs['exemption']} End this lease early on {eff}, then add it as a normal lease starting that day.")}
+    return {}
+
+
 CLASS_NAMES = {"property": "a building or office", "land": "land", "vehicles": "a vehicle", "equipment": "equipment", "it": "IT equipment"}
 
 
@@ -406,6 +426,8 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
                 e["effectiveDate"] = "Must be within the lease term."
         if not (v.reason or "").strip():
             e["reason"] = "Describe the change."
+        if exempt and v.event != "sublease":
+            e.update(await exempt_change_errors(conn, v, eff))
         if v.scope_decrease is not None and not (0 < v.scope_decrease < 1):
             e["scopeDecrease"] = "Enter a share between 0% and 100%."
     return e

@@ -391,7 +391,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.common import day_count
     from komputy_workers.leases.domain import sublease
-    from komputy_workers.leases.domain.engine import build_cash_flows
+    from komputy_workers.leases.domain.engine import exempt_flows
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
 
@@ -411,7 +411,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         versions[v.lease_id].append(v)
     indexed_versions = set((await conn.execute(select(pt.c.version_id).where(pt.c.tenant_id == tenant_id, pt.c.kind == "index_linked"))).scalars())
     from komputy_workers.leases import fx
-    from komputy_workers.leases.common import exemption_of, in_force, setup_versions
+    from komputy_workers.leases.common import exemption_of, in_force, segment_inputs, setup_versions
 
     functional = entity.currency if entity else ""
     fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
@@ -478,7 +478,9 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                         fin_paid[j["month"]] += _d(s_x.get("financing")) - _d(j.get("credit"))
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if exempt:
-            for f in build_cash_flows(last.terms or {}):
+            # as agreed at the period end: a change that takes effect later isn't a commitment yet (55)
+            agreed = [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
+            for f in exempt_flows(segment_inputs(agreed)):
                 paid[f.date[:7]] += f.amount
             for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
                 paid[m] -= v

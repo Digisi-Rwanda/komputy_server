@@ -160,6 +160,7 @@ class LeasesEventPreviewResult(BaseModel):
     journals: list[dict[str, Any]]
     draft: dict[str, Any] | None
     sublease: dict[str, Any] | None | None = None
+    expense: dict[str, Any] | None | None = None
 
 
 class LeasesGenerateJournalsPayload(BaseModel):

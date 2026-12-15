@@ -11,7 +11,17 @@ from decimal import Decimal, localcontext
 from typing import Any
 
 from komputy_workers.leases.domain.dates import add_days, days_between, month_end, month_key, next_month_key
-from komputy_workers.leases.domain.engine import CTX, D, _pair, build_cash_flows, exempt_expense, pv_at, r2, s2
+from komputy_workers.leases.domain.engine import (
+    CTX,
+    D,
+    _pair,
+    build_cash_flows,
+    exempt_chain_expense,
+    exempt_flows,
+    pv_at,
+    r2,
+    s2,
+)
 from komputy_workers.leases.domain.slb import carrying as slb_carrying
 
 SMES = "SMES"
@@ -64,12 +74,14 @@ def classify(first: Any, pv: Decimal | None, row: Any, guide: dict[str, Any] | N
     }
 
 
-def operating_journals(terms: dict[str, Any], as_paid: bool) -> list[dict[str, Any]]:
-    """20.15: straight-line over the term, or (b) the payment due each month when rent follows general inflation."""
+def operating_journals(terms: dict[str, Any], as_paid: bool, ended: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """20.15: straight-line over the term, or (b) the payment due each month when rent follows general inflation.
+    `ended` is the early end, if there was one: the expense stops there."""
+    segs = [{"start": terms["commencementDate"], "terms": terms, "event": "initial"}, *([ended] if ended else [])]
     if not as_paid:
-        return exempt_expense(terms)
+        return exempt_chain_expense(segs)
     by_month: dict[str, Decimal] = defaultdict(lambda: D(0))
-    for f in build_cash_flows(terms):
+    for f in exempt_flows(segs):
         by_month[f.date[:7]] += f.amount
     out: list[dict[str, Any]] = []
     for mk in sorted(by_month):
@@ -268,7 +280,8 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
         cl["saleLeaseback"] = slb_m
     if cl["class"] == "operating":
         as_paid = cl["inflationLinked"]
-        journals = operating_journals(chain[-1].terms, as_paid)
+        ended = chain[-1] if chain[-1].event == "termination" else None
+        journals = operating_journals(chain[-1].terms, as_paid, segment_inputs([chain[0], ended])[1] if ended else None)
         if slb_m:
             journals += slb_journals(slb_m, first.terms)[0]
         return {"treatment": "operating_as_paid" if as_paid else "operating", "classification": cl, "rows": [],

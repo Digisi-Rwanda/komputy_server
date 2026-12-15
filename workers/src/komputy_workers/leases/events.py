@@ -20,7 +20,7 @@ from komputy_workers.leases.common import (
 )
 from komputy_workers.leases.domain import sublease
 from komputy_workers.leases.domain.dates import is_iso_date, month_key
-from komputy_workers.leases.domain.engine import compute
+from komputy_workers.leases.domain.engine import compute, exempt_impact
 from komputy_workers.runtime.db import tenant_tx
 from komputy_workers.runtime.registry import JobContext, job
 
@@ -38,7 +38,8 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         s = ev.get("sublease") or {}
         if exemption == "low_value":
             return None, {"event": ("A lease of a low-value asset that you sublet, or expect to sublet, doesn't qualify for the "
-                                    "low-value exemption (IFRS 16 B7). Put the lease on the balance sheet first, then record the sublease.")}
+                                    "low-value exemption (IFRS 16 B7). End this lease early on the day the sublease starts, add it as a "
+                                    "normal lease from that day, then record the sublease there.")}
         if exemption != "none" and terms.get("saleLeaseback"):
             return None, {"event": "Subleases of an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
         short_term = exemption == "short_term"
@@ -71,8 +72,8 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
     if ev.get("event") not in ("index", "term", "modification", "termination"):
         return None, {"event": "Unknown event type."}
     rate = ev.get("rate") or {}
-    if ev["event"] in ("index", "termination"):
-        rate = last.rate  # index changes keep the original rate (IFRS 16.42(b)); termination needs none
+    if ev["event"] in ("index", "termination") or exemption != "none":
+        rate = last.rate  # index changes keep the original rate (IFRS 16.42(b)); termination and an expensed lease need none
     return version_ns(
         n=len(vs) + 1,
         event=ev["event"],
@@ -81,7 +82,7 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         terms=terms,
         assessment=copy.deepcopy(last.assessment),
         rate=rate,
-        scope_decrease=D(ev["scopeDecrease"]) if ev.get("scopeDecrease") else None,
+        scope_decrease=D(ev["scopeDecrease"]) if ev.get("scopeDecrease") and exemption == "none" else None,  # no asset to reduce
         termination_penalty=D(ev.get("terminationPenalty")) if ev["event"] == "termination" else None,
     ), {}
 
@@ -118,17 +119,24 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         lease, vs = await load(conn, payload.tenantId, payload.leaseId)
         ch = chain_of(vs)
         exemption = exemption_of(ch[0].assessment) if ch else "none"
-        if not ch or (exemption != "none" and (payload.event or {}).get("event") != "sublease"):
-            return {**empty, "errors": {"event": "Events apply to capitalised leases only."}}
+        if not ch:
+            return {**empty, "errors": {"event": "This lease isn't approved yet. Edit the draft instead."}}
+        if ch[-1].event == "termination":
+            return {**empty, "errors": {"event": "This lease has already ended."}}
+        if exemption != "none" and (payload.event or {}).get("event") != "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
+            return {**empty, "errors": {"event": "Changes to a lease entered as short-term or low-value aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
         if (payload.event or {}).get("event") == "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
             return {**empty, "errors": {"event": "Subleases aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
         major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
         v, errs = event_version(vs, payload.event, major, exemption)
-        if v is not None and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
+        if v is not None and exemption == "none" and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
             v.rate = await revised_rate(conn, lease, v)
         errs = errs or await validate_version(conn, lease, v, vs)
         if errs:
             return {**empty, "errors": errs}
+        if exemption != "none" and v.event != "sublease":  # no liability to remeasure: the rest of the rent is spread again
+            return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
+                    "expense": exempt_impact(segment_inputs(ch), segment_inputs([*ch, v]))}
         if exemption != "none":  # an operating sublease of a short-term lease (B58(a)): nothing leaves the books
             rec = v.terms["subleases"][-1]
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),

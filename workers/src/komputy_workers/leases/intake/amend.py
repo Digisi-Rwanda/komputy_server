@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from komputy_workers.leases.common import chain_of, is_exempt, pending_of
+from komputy_workers.leases.common import chain_of, pending_of
 from komputy_workers.leases.intake import val
 from komputy_workers.runtime.db import table
 
@@ -101,8 +101,6 @@ async def target_issues(conn: Any, tenant_id: str, lease_id: str, how: str | Non
         out.append(waits_issue(f"{lease.code}, which isn't approved yet"))
     elif ch[-1].event == "termination":
         out.append({"field": "lease", "level": "error", "message": f"{lease.code} has already ended."})
-    elif is_exempt(ch[0]):
-        out.append({"field": "lease", "level": "error", "message": f"{lease.code} is a short-term or low-value lease, so there is nothing to remeasure."})
     elif pending_of(vs):
         out.append({"field": "lease", "level": "error", "message": f"{lease.code} already has a change waiting for approval. Approve or withdraw it first."})
     if how == DETAILS:

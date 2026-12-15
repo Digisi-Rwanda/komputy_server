@@ -710,6 +710,74 @@ def exempt_expense(t: dict[str, Any], flows: list[Flow] | None = None) -> list[d
     return out
 
 
+def exempt_flows(segs: list[dict[str, Any]]) -> list[Flow]:
+    """What an expensed lease pays, after its changes. The last terms already carry the earlier rents (amountSteps); a
+    lease that ended early pays what fell due before the day it ended, and the penalty for leaving."""
+    last = segs[-1]
+    flows = build_cash_flows(last["terms"])
+    if last.get("event") == "termination":
+        flows = [f for f in flows if f.date < last["start"]]
+        penalty = D(last.get("terminationPenalty"))
+        if penalty:
+            flows.append(Flow(last["start"], last["start"], penalty, "fixed", True))
+    return flows
+
+
+def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[list[tuple[str, str, Decimal]], Decimal]:
+    """(month, memo, cumulative expense after it) for an expensed lease and its changes, and the expense to `until`.
+
+    A change to a short-term lease makes it a new lease from that date (IFRS 16.7), so what is already expensed stays
+    and the rest of the payments, as changed, is spread evenly over the term that is left."""
+    segs = [s for s in segs if s.get("event") != "sublease"]  # a sublease leaves the head lease's rent as it was
+    out: list[tuple[str, str, Decimal]] = []
+    cum = ZERO
+    with localcontext(CTX):
+        for i, s in enumerate(segs):
+            start = s["start"]
+            if until is not None and start >= until:
+                break
+            left = sum((f.amount for f in exempt_flows(segs[: i + 1])), ZERO) - cum
+            if s.get("event") == "termination":
+                cum += left
+                out.append((month_key(start), "Lease ended early: rent paid or owed for the days not used, and any penalty", cum))
+                break
+            end = add_days(s["terms"]["endDate"], 1)
+            days = days_between(start, end)
+            stop = _min(end, segs[i + 1]["start"]) if i + 1 < len(segs) else end
+            if until is not None:
+                stop = _min(stop, until)
+            if days <= 0:
+                continue
+            base, mk = cum, month_key(start)
+            while f"{mk}-01" < stop:
+                nmk = next_month_key(mk)
+                cum = base + left * days_between(start, _min(f"{nmk}-01", stop)) / days
+                out.append((mk, "Straight line lease expense", cum))
+                mk = nmk
+    return out, cum
+
+
+def exempt_chain_expense(segs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The journals of an expensed lease with its changes (see exempt_walk); one without changes is exempt_expense."""
+    if len(segs) == 1:
+        return exempt_expense(segs[0]["terms"])
+    out: list[dict[str, Any]] = []
+    prev = ZERO
+    for mk, memo, cum in exempt_walk(segs)[0]:
+        base = {"month": mk, "date": add_days(f"{next_month_key(mk)}-01", -1), "kind": "expense", "memo": memo}
+        _pair(out, base, "lease_expense", "cash_payable", r2(cum) - r2(prev))
+        prev = cum
+    return out
+
+
+def exempt_impact(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[str, str]:
+    """What a change does to the expense still to come, for the form: the total from its date, before and after it."""
+    eff = after[-1]["start"]
+    done = exempt_walk(before, eff)[1]
+    total = [sum((f.amount for f in exempt_flows(x)), ZERO) for x in (before, after)]
+    return {"before": s2(r2(total[0] - done)), "after": s2(r2(total[1] - done)), "endDate": eff if after[-1].get("event") == "termination" else after[-1]["terms"]["endDate"]}
+
+
 # ─── Integrity checks ──────────────────────────────────────────────────────
 
 
