@@ -110,6 +110,9 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             pl["slbGain"] += sum((g for m, g in lz.get("slbGain", {}).items() if start <= m <= end), D0)  # an operating (SMEs) or exempt leaseback
             pl["slbInterest"] += sum((g for m, g in lz.get("slbInterest", {}).items() if start <= m <= end), D0)
             pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
+            # an operating sublease of a short-term lease (B58(a)): its income and the rent received
+            sub["subleaseIncome"] += sum((v for m, v in lz.get("subIncome", {}).items() if start <= m <= end), D0)
+            sub["subleaseOperatingReceipts"] += sum((v for m, v in lz.get("subReceived", {}).items() if start <= m <= end), D0)
             continue
         pl["fx"] += sum((v for m, v in lz.get("fxPaid", {}).items() if start <= m <= end), D0)  # IAS 21.28, realised on payment
         rows = lz["rows"]
@@ -387,6 +390,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
 
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.common import day_count
+    from komputy_workers.leases.domain import sublease
     from komputy_workers.leases.domain.engine import build_cash_flows
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
@@ -480,6 +484,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 paid[m] -= v
         rate = (last.rate or {}).get("value") if last.rate else None
         rows, currency, fx_from, closing = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None, Decimal(1)
+        # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
+        subs = [s for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
+        sub_rows = sublease.exempt_books({**(last.terms or {}), "subleases": subs})[0] if subs and exempt else []
+        sub_income = {r["month"]: _d(r["subleaseIncome"]) for r in sub_rows}
+        sub_received = {r["month"]: _d(r["subleaseOperatingReceipts"]) for r in sub_rows}
         if functional and lz.currency != functional and lz.currency in rates and key in rates[lz.currency]:
             r_ = rates[lz.currency]
             try:
@@ -488,6 +497,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                     expense, slb_gain, slb_int, owed = exempt_lines(fx.translate(b.journals or [], r_, key, lz.currency))
                 elif exempt:
                     expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
+                    sub_income, sub_received = fx.expense_by_month(sub_income, r_, key), fx.expense_by_month(sub_received, r_, key)
+                    closing = r_[key][0]
                     if slb_gain:  # the asset leaves at its book value and deferred amounts at the rate they were deferred at
                         slb_gain = defaultdict(lambda: D0)
                         for j in fx.translate(b.journals or [], r_, key, lz.currency):
@@ -499,18 +510,16 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 currency, fx_from = functional, lz.currency
             except fx.MissingRate:
                 pass  # stays in its own currency; build() warns that it isn't translated
-        # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
-        subs = [s for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
         sub_future: list[tuple[str, Decimal, Decimal, Decimal]] = []
-        if subs and not exempt:
+        if subs:
             dc = dc or await day_count(conn, tenant_id)
-            sub_future = sublease_future(b.rows or [], subs, (first.terms or {}).get("commencementDate") or "", dc, key, closing)
+            sub_future = sublease_future(sub_rows or b.rows or [], subs, (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
             "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
-            "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future,
+            "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future, "subIncome": sub_income, "subReceived": sub_received,
             "classification": getattr(b, "classification", None),
         })
     from komputy_workers.leases.sme import SMES, framework_of
@@ -830,8 +839,10 @@ def sublease_note(leases: list[dict], now: dict, before: dict, cols: list[str], 
     for lz, s in subs:
         share = _d(s.get("share") or "1")
         part = "all" if share == 1 else f"{share * 100:.0f}%"
+        # B58(a): under a short-term head lease there is no right-of-use asset to classify by
+        by = "" if s.get("fixed") else " by reference to the right-of-use asset (IFRS 16.B58)"
         line = (f"{lz['code']} {lz['name']}: {part} of the space is sublet to {s['sublessee']} from {s['start']} to {s['endDate']}, "
-                f"classified as a {s['classification']} lease by reference to the right-of-use asset (IFRS 16.B58). {s.get('basis') or ''}")
+                f"classified as {'an' if s['classification'] == 'operating' else 'a'} {s['classification']} lease{by}. {s.get('basis') or ''}")
         if s.get("override"):
             line += f" Komputy suggested {s['suggested']}; management classified it as {s['classification']}: {s['override']}"
         text.append(line.strip())

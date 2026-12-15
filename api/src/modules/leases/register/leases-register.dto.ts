@@ -44,7 +44,7 @@ export const EventIn = z.object({
   // a sublease (IFRS 16 B58): the worker checks it and classifies it; classification is set only to differ from Komputy's suggestion
   sublease: z.object({
     sublessee: z.string().max(200), endDate: z.string().max(10), amount: decimal, frequency: z.enum(["monthly", "quarterly", "semiannual", "annual"]),
-    timing: z.enum(["advance", "arrears"]), share: decimal.default("1"), classification: z.enum(["finance", "operating"]).optional(),
+    timing: z.enum(["advance", "arrears"]), share: decimal.default("1"), escalationPct: decimal.default("0"), classification: z.enum(["finance", "operating"]).optional(),
     classificationReason: z.string().max(2000).default(""),
   }).strict().optional(),
 });

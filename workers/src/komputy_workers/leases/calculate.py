@@ -17,7 +17,7 @@ from komputy_workers.leases.common import (
     segment_inputs,
     validate_version,
 )
-from komputy_workers.leases.domain import slb
+from komputy_workers.leases.domain import slb, sublease
 from komputy_workers.leases.domain.engine import ENGINE_VERSION, D, compute, exempt_expense
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
@@ -48,8 +48,8 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
         if exempt and (slb.facts(chain[0].terms) or {}).get("isSale"):  # an exempt leaseback (IFRS 16.5-6 with 100(a))
             sl, journals = slb.exempt_books(chain[0].terms, chain[-1].terms, D(inputs[0]["rate"]), dc)
             rows, segs = [], [{"slb": sl.to_json()}]
-        elif exempt:
-            rows, journals, segs = [], exempt_expense(chain[-1].terms), []
+        elif exempt:  # with the income of any operating sublease of it (B58(a))
+            rows, journals, segs = [], exempt_expense(chain[-1].terms) + sublease.exempt_books(chain[-1].terms)[1], []
         else:
             c = compute(inputs, dc)
             if not c.ok:

@@ -9,8 +9,8 @@ from komputy_workers.leases.common import (
     chain_of,
     curve_rate,
     day_count,
+    exemption_of,
     in_force,
-    is_exempt,
     load,
     segment_inputs,
     setup_versions,
@@ -25,8 +25,9 @@ from komputy_workers.runtime.db import tenant_tx
 from komputy_workers.runtime.registry import JobContext, job
 
 
-def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75) -> tuple[Any, dict[str, str]]:
-    """S:734-772. Returns (unsaved version, field errors). A sublease (B58) is added to the terms with its classification."""
+def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, exemption: str = "none") -> tuple[Any, dict[str, str]]:
+    """S:734-772. Returns (unsaved version, field errors). A sublease (B58) is added to the terms with its classification;
+    `exemption` is the head lease's (none | short_term | low_value)."""
     last = chain_of(vs)[-1]
     terms = copy.deepcopy(last.terms)
     eff = ev.get("effectiveDate") or ""
@@ -35,12 +36,20 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75) -
     subs = terms.get("subleases") or []
     if ev.get("event") == "sublease":
         s = ev.get("sublease") or {}
+        if exemption == "low_value":
+            return None, {"event": ("A lease of a low-value asset that you sublet, or expect to sublet, doesn't qualify for the "
+                                    "low-value exemption (IFRS 16 B7). Put the lease on the balance sheet first, then record the sublease.")}
+        if exemption != "none" and terms.get("saleLeaseback"):
+            return None, {"event": "Subleases of an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
+        short_term = exemption == "short_term"
         errs = sublease.errors(s, eff, terms, subs)
+        if short_term and s.get("classification") == "finance":
+            errs["classification"] = "Your own lease is short-term and expensed, so a sublease of it is an operating lease (IFRS 16 B58(a))."
         if errs:
             return None, errs
         rate = (last.rate or {}).get("value") or "0"  # 68: the head lease's discount rate
-        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct))
-        frac = sublease.rou_fraction(rec, subs)
+        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct), short_term)
+        frac = None if short_term else sublease.rou_fraction(rec, subs)
         terms["subleases"] = [*subs, rec]
         return version_ns(
             n=len(vs) + 1, event="sublease", effective_date=date.fromisoformat(eff),
@@ -108,17 +117,22 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
     async with tenant_tx(payload.tenantId) as conn:
         lease, vs = await load(conn, payload.tenantId, payload.leaseId)
         ch = chain_of(vs)
-        if not ch or is_exempt(ch[0]):
+        exemption = exemption_of(ch[0].assessment) if ch else "none"
+        if not ch or (exemption != "none" and (payload.event or {}).get("event") != "sublease"):
             return {**empty, "errors": {"event": "Events apply to capitalised leases only."}}
         if (payload.event or {}).get("event") == "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
             return {**empty, "errors": {"event": "Subleases aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
         major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
-        v, errs = event_version(vs, payload.event, major)
+        v, errs = event_version(vs, payload.event, major, exemption)
         if v is not None and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
             v.rate = await revised_rate(conn, lease, v)
         errs = errs or await validate_version(conn, lease, v, vs)
         if errs:
             return {**empty, "errors": errs}
+        if exemption != "none":  # an operating sublease of a short-term lease (B58(a)): nothing leaves the books
+            rec = v.terms["subleases"][-1]
+            return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
+                    "sublease": {**rec, "netInvestment": "0.00", "gain": "0.00", "rouDerecognised": "0.00"}}
         smes = await sme.framework_of(conn, payload.tenantId) == sme.SMES
         inputs = segment_inputs([*ch, v])
         c = compute(sme.without_slb(inputs) if smes else inputs, await day_count(conn, payload.tenantId))

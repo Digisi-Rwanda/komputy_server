@@ -10,11 +10,15 @@ reference to the right-of-use asset, not the underlying asset (B58(b)):
 - an operating sublease leaves the right-of-use asset where it is, still depreciated, and its rent is income on a
   straight-line basis (81); the gap between the rent received and the income earned so far is accrued income.
 
+A sublease of a short-term head lease that is expensed under the exemption is always an operating lease (B58(a)): the
+head lease has no right-of-use asset to pass on, and its income sits beside the straight-line expense (exempt_books).
+
 A sublease is stored on the head lease's terms ("subleases") by the event that starts it, with its classification
 and the rate fixed then, so a later change to the head lease carries it forward unchanged. Amounts are in the lease's
 own currency; fx.py translates them like the head lease's journals.
 
-Simplifications, stated in the rulebook: the rent is a fixed amount per period, without escalation; a finance
+Simplifications, stated in the rulebook: the rent is a fixed amount per period, or one that rises by a fixed
+percentage on each anniversary of the sublease; a finance
 sublease that ends before the head lease leaves no unguaranteed residual value in the net investment (nil); and
 the sublease's own initial direct costs are not added.
 """
@@ -65,11 +69,12 @@ class Sublease:
     classification: str  # "finance" | "operating"
     rate: Decimal
     sublessee: str
+    escalation: Decimal = ZERO  # per cent a year, on each anniversary of the sublease
 
     @classmethod
     def of(cls, s: dict[str, Any]) -> Sublease:
         return cls(s["start"], s["endDate"], D(s["amount"]), s["frequency"], s["timing"], D(s.get("share") or "1"),
-                   s["classification"], D(s.get("rate") or "0"), s.get("sublessee") or "")
+                   s["classification"], D(s.get("rate") or "0"), s.get("sublessee") or "", D(s.get("escalationPct") or "0"))
 
 
 def of_terms(terms: dict[str, Any]) -> list[Sublease]:
@@ -79,8 +84,10 @@ def of_terms(terms: dict[str, Any]) -> list[Sublease]:
 def receipts(s: Sublease) -> list[Any]:
     """The rent the sublessee pays, dated like the head lease's payments, so each receipt falls in the month it is due
     (engine.pos)."""
-    return build_cash_flows({"commencementDate": s.start, "endDate": s.end,
-                             "paymentRule": {"amount": str(s.amount), "frequency": s.frequency, "timing": s.timing}})
+    rule: dict[str, Any] = {"amount": str(s.amount), "frequency": s.frequency, "timing": s.timing}
+    if s.escalation:
+        rule["escalation"] = {"type": "fixed_pct", "everyMonths": 12, "pct": str(s.escalation / 100)}
+    return build_cash_flows({"commencementDate": s.start, "endDate": s.end, "paymentRule": rule})
 
 
 def errors(s: dict[str, Any], effective: str, head: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, str]:
@@ -104,6 +111,12 @@ def errors(s: dict[str, Any], effective: str, head: dict[str, Any], others: list
         return {**e, "subleaseAmount": "Enter the rent as a number."}
     if amount <= 0:
         e["subleaseAmount"] = "Enter the rent the sublessee pays each period."
+    try:
+        rise = D(s.get("escalationPct") or "0")
+    except ArithmeticError:
+        rise = D(-1)
+    if not 0 <= rise <= 100:
+        e["escalationPct"] = "Enter the yearly rise as a percentage from 0 to 100, or leave it empty."
     if s.get("frequency") not in FREQUENCIES:
         e["subleaseAmount"] = "Choose how often the sublessee pays."
     if s.get("timing") not in TIMINGS:
@@ -138,14 +151,19 @@ def classify(start: str, end: str, rou_end: str, major_part_pct: Decimal) -> tup
                          f"({major_part_pct:.0f}%), so the risks and rewards of the right-of-use asset stay with you (IFRS 16 B58(b), 62).")
 
 
-def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal) -> dict[str, Any]:
-    """The sublease as it is stored on the head lease's terms."""
+SHORT_TERM_BASIS = ("The head lease is short-term and expensed under the exemption, so the sublease is an operating lease "
+                    "(IFRS 16 B58(a)).")
+
+
+def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal, short_term: bool = False) -> dict[str, Any]:
+    """The sublease as it is stored on the head lease's terms. Under a short-term head lease it is operating (B58(a))."""
     rou_end = add_days(head.get("usefulLifeEnd") or head["endDate"], 1)
-    suggested, basis = classify(effective, s["endDate"], rou_end, major_part_pct)
-    chosen = s.get("classification") or suggested
+    suggested, basis = ("operating", SHORT_TERM_BASIS) if short_term else classify(effective, s["endDate"], rou_end, major_part_pct)
+    chosen = suggested if short_term else s.get("classification") or suggested
     return {
         "start": effective, "endDate": s["endDate"], "sublessee": s["sublessee"].strip(), "amount": str(s["amount"]),
         "frequency": s["frequency"], "timing": s["timing"], "share": str(s.get("share") or "1"),
+        "escalationPct": str(D(s.get("escalationPct") or "0")), "fixed": short_term,
         "classification": chosen, "suggested": suggested, "basis": basis,
         "override": (s.get("classificationReason") or "").strip() if chosen != suggested else "", "rate": rate,
     }
@@ -158,6 +176,23 @@ def rou_fraction(new: dict[str, Any], earlier: list[dict[str, Any]]) -> Decimal 
         return None
     kept = 1 - sum((D(o.get("share") or "1") for o in earlier if o["classification"] == "finance"), ZERO)
     return min(D(new["share"]) / kept, ONE) if kept > 0 else ONE
+
+
+def exempt_books(terms: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Operating subleases of a short-term head lease, whose books are only the straight-line expense (no schedule):
+    month rows carrying just the sublease columns, and the sublease journals."""
+    subs = of_terms(terms)
+    if not subs:
+        return [], []
+    rows: list[dict[str, Any]] = []
+    mk, last = month_key(min(s.start for s in subs)), max(add_days(s.end, 1) for s in subs)
+    while f"{mk}-01" < last:
+        nmk = next_month_key(mk)
+        rows.append({"month": mk, "periodEnd": add_days(f"{nmk}-01", -1)})
+        mk = nmk
+    journals: list[dict[str, Any]] = []
+    extend(rows, journals, terms, terms["commencementDate"], "periodic", {})
+    return rows, journals
 
 
 def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: dict[str, Any], comm: str, dc: str, sublet_rou: dict[str, Decimal]) -> None:
