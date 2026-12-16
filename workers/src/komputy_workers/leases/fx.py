@@ -129,6 +129,8 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
                 if pick is None and kind in ("derecognition", "remeasurement"):  # the asset's floor at zero (IFRS 16.39)
                     pick = _line(group[0], "modification_gain_loss", ZERO)
                     tl.append(pick)
+                if pick is None and kind == "initial" and any(x["account"] in DEFERRED for x in tl):  # it goes onto the balance sheet with what was still deferred
+                    pick = next((x for x in tl if x["account"] == "rou_cost"), None)
                 if pick is None and kind == "slb_release":  # an exempt leaseback: the deferral leaves at its own rate, the rent takes the rest
                     pick = next((x for x in tl if x["account"] == "lease_expense"), None)
                 if pick is None:
@@ -174,7 +176,7 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
     liab = rou = fin = deferred = ZERO
     has_slb, has_def = any("slbClosing" in r for r in rows), any("slbDeferred" in r for r in rows)
     has_sub = any("subleaseNetInvestment" in r for r in rows)
-    written = any("impairment" in r for r in rows)
+    written, changed = any("impairment" in r for r in rows), any("slbReleased" in r for r in rows)
     ni = accrued = ZERO
     for r in rows:
         m = r["month"]
@@ -208,6 +210,8 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
                 "subleaseReturned": s2(-g[("sublease_end", "sublease_receivable")]), "subleaseEndFee": s2(g[("sublease_end", "sublease_cash")]),
                 "subleaseNetInvestment": s2(ni), "subleaseAccrued": s2(accrued),
             }
+        if changed:
+            slb_cols["slbReleased"] = s2(g[("slb_change", "slb_financing")])
         if written:
             slb_cols["impairment"] = s2(-g[("impairment", "rou_accdep")])
         out.append({**slb_cols,

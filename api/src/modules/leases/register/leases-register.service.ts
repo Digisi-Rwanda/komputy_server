@@ -1112,9 +1112,8 @@ export class LeasesRegisterService {
       const now = today();
       return ls.flatMap((l) => {
         const lv = byLease.get(l.id) ?? [], ch = chainOf(lv), last = ch[ch.length - 1];
-        const terms = (last?.terms ?? {}) as { saleLeaseback?: unknown; endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
-        if (!last || (isExempt(last) && terms.saleLeaseback)) return []; // changes to an expensed leaseback aren't built
-        if (last.event === "termination" || (terms.endDate && terms.endDate < now) || !terms.paymentRule?.amount) return [];
+        const terms = (last?.terms ?? {}) as { endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
+        if (!last || last.event === "termination" || (terms.endDate && terms.endDate < now) || !terms.paymentRule?.amount) return [];
         const ids = new Set(lv.map((v) => v.id)), line = lines.find((x) => ids.has(x.versionId));
         const updates = ch.filter((v) => v.event === "index");
         return [{
@@ -1156,7 +1155,7 @@ export class LeasesRegisterService {
       const { rev: _rev, ...event } = ev;
       const r = await this.py.run("leases.event_preview", { tenantId: t, leaseId, event, requestedBy: u.id });
       raiseEngineErrors(r.errors);
-      return { ok: r.ok, segment: r.segment, journals: r.journals, sublease: r.sublease ?? null, expense: (r.expense ?? null) as { before: string; after: string; endDate: string } | null, impairment: r.impairment ?? null };
+      return { ok: r.ok, segment: r.segment, journals: r.journals, sublease: r.sublease ?? null, expense: (r.expense ?? null) as { before: string; after: string; endDate: string; loanReleased?: string } | null, impairment: r.impairment ?? null };
     })();
   }
 

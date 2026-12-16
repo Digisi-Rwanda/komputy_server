@@ -279,8 +279,6 @@ async def exempt_change_errors(conn: AsyncConnection, v: Any, eff: str) -> dict[
     balance sheet). An index-linked rent change was agreed at the start (no new
     lease), and a low-value asset stays one whatever the term."""
     t = v.terms or {}
-    if t.get("saleLeaseback"):
-        return {"event": "Changes to an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
     end = t.get("endDate")
     if v.event == "termination" or not is_iso_date(eff) or not is_iso_date(end):
         return {}
@@ -404,6 +402,10 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
                 e["slb"] = "A sale and leaseback with a repurchase price isn't built for IFRS for SMEs yet. Record this one outside Komputy for now."
         elif exempt and s_.get("isSale"):
             needs_rate = True
+    if v.event == "termination" and (slb.facts(t) or {}).get("isSale") is False and not await smes(conn, lease.tenant_id):
+        e["event"] = ("The transfer wasn't a sale, so the asset is still on your books and the rent repays a loan from the buyer (IFRS 16.103). "
+                      "Ending it early means either you pay the loan off and keep the asset, or the buyer keeps the asset and it is sold that day. "
+                      "Komputy doesn't hold the asset's book value, so record this one outside Komputy.")
     rate = v.rate or {}
     if needs_rate:
         if not rate.get("value"):

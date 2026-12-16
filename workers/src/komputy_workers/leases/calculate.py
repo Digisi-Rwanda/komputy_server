@@ -18,7 +18,7 @@ from komputy_workers.leases.common import (
     validate_version,
 )
 from komputy_workers.leases.domain import slb, sublease
-from komputy_workers.leases.domain.engine import ENGINE_VERSION, SUBLEASE_EVENTS, D, compute, exempt_chain_expense
+from komputy_workers.leases.domain.engine import ENGINE_VERSION, SUBLEASE_EVENTS, compute, exempt_chain_expense
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
 from komputy_workers.runtime.registry import JobContext, job
@@ -45,8 +45,8 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
     else:
         cks = sme.books_checksum(inputs, dc, fw, None)
         if exempt and (slb.facts(chain[0].terms) or {}).get("isSale"):  # an exempt leaseback (IFRS 16.5-6 with 100(a))
-            sl, journals = slb.exempt_books(chain[0].terms, chain[-1].terms, D(inputs[0]["rate"]), dc)
-            rows, segs = [], [{"slb": sl.to_json()}]
+            sl, journals = slb.exempt_books(inputs, dc)  # with the income of any operating sublease of it
+            rows, journals, segs = [], journals + sublease.exempt_books(chain[-1].terms)[1], [{"slb": sl.to_json()}]
         elif exempt:  # with the income of any operating sublease of it (B58(a))
             rows, journals, segs = [], exempt_chain_expense(inputs) + sublease.exempt_books(chain[-1].terms)[1], []
         else:
@@ -117,10 +117,10 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
                 )
             )
             comp = None
-            first = v.terms if v.event == "initial" else (chain_of(vs) or [v])[0].terms
-            if fw != sme.SMES and is_exempt(v) and (slb.facts(first) or {}).get("isSale"):  # an exempt leaseback: the sale still has a gain to show
+            whole = [v] if v.event == "initial" else [*chain_of(vs), v]
+            if fw != sme.SMES and is_exempt(v) and (slb.facts(whole[0].terms) or {}).get("isSale"):  # an exempt leaseback: the sale still has a gain to show
                 try:
-                    sl, js = slb.exempt_books(first, v.terms, D((v.rate or {}).get("value") or "0"), dc)
+                    sl, js = slb.exempt_books(segment_inputs(whole), dc)
                 except (KeyError, ValueError, ArithmeticError) as e:
                     raise UserFacingError("LEASE_INVALID", f"The sale can't be calculated: {e}") from e
                 comp = {"rows": [], "journals": js, "segments": [{"slb": sl.to_json()}]}

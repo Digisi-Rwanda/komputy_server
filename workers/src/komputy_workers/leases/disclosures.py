@@ -113,6 +113,7 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
         if lz["exempt"]:
             pl["slbGain"] += sum((g for m, g in lz.get("slbGain", {}).items() if start <= m <= end), D0)  # an operating (SMEs) or exempt leaseback
             pl["slbInterest"] += sum((g for m, g in lz.get("slbInterest", {}).items() if start <= m <= end), D0)
+            pl["gainLoss"] += sum((g for m, g in lz.get("modGain", {}).items() if start <= m <= end), D0)  # the buyer's financing a change extinguished
             # an operating sublease of a short-term lease (B58(a)): its income and the rent received
             sub["subleaseIncome"] += sum((v for m, v in lz.get("subIncome", {}).items() if start <= m <= end), D0)
             sub["subleaseOperatingReceipts"] += sum((v for m, v in lz.get("subReceived", {}).items() if start <= m <= end), D0)
@@ -459,7 +460,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
 
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.common import day_count
-    from komputy_workers.leases.domain import sublease
+    from komputy_workers.leases.domain import slb, sublease
     from komputy_workers.leases.domain.engine import contract_flows, paid_at_start
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
@@ -550,15 +551,23 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                     owed_ += _d(j.get("credit")) - _d(j.get("debit"))
             return ex_, g_, i_, owed_
 
+        def mod_lines(js: list[dict[str, Any]]) -> dict[str, Decimal]:
+            g_: dict[str, Decimal] = defaultdict(lambda: D0)
+            for j in js:
+                if j.get("account") == "modification_gain_loss":
+                    g_[j["month"]] += _d(j.get("credit")) - _d(j.get("debit"))
+            return g_
+
         owed = D0
+        mod_gain: dict[str, Decimal] = {}
         if exempt:
             expense, slb_gain, slb_int, owed = exempt_lines(b.journals or [])
-            if s_x.get("exempt"):
-                for j in b.journals or []:
-                    if j.get("account") == "slb_financing" and j.get("kind") == "slb_payment":
-                        fin_paid[j["month"]] += _d(j.get("debit"))
-                    elif j.get("account") == "slb_financing" and j.get("kind") == "initial":  # repaid on the day of sale
-                        fin_paid[j["month"]] += _d(s_x.get("financing")) - _d(j.get("credit"))
+            mod_gain = mod_lines(b.journals or []) if s_x.get("exempt") else {}
+        if s_x.get("exempt") and (exempt or was):  # the rent that repays the buyer, as agreed at the period end
+            dc = dc or await day_count(conn, tenant_id)
+            for f in slb.followed(segment_inputs(agreed_by(vs, key) if exempt else vs[: (mi or 0) + 1]), dc)[0].actual():
+                if exempt or f.date < moved:
+                    fin_paid[f.date[:7]] += f.amount
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if was:
             expense = exempt_lines([j for j in b.journals or [] if j.get("memo") != sme.CONTINGENT])[0]  # 20.11: a row of its own
@@ -571,8 +580,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             decided = SimpleNamespace(decision="finance", facts=b.classification["facts"] | {"changeFrom": since}) if released else None
             for f in contract_flows(sme.operating_inputs(agreed, decided) if released else segment_inputs(agreed)):
                 paid[f.date[:7]] += f.amount
-            for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
-                paid[m] -= v
+        for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
+            paid[m] -= v
         upfront: dict[str, Decimal] = {}
         if not exempt and not smes:  # Section 20's notes have no total cash outflow
             dc = dc or await day_count(conn, tenant_id)
@@ -593,7 +602,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             try:
                 if exempt and s_x.get("exempt"):  # an exempt leaseback: every line as translated, the deferral at its own rate
                     paid = fx.expense_by_month(dict(paid), r_, key)
-                    expense, slb_gain, slb_int, owed = exempt_lines(fx.translate(b.journals or [], r_, key, lz.currency))
+                    tl = fx.translate(b.journals or [], r_, key, lz.currency)
+                    expense, slb_gain, slb_int, owed = exempt_lines(tl)
+                    mod_gain = mod_lines(tl)
+                    sub_income, sub_received = fx.expense_by_month(sub_income, r_, key), fx.expense_by_month(sub_received, r_, key)
+                    closing = r_[key][0]
                 elif exempt:
                     expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
                     sub_income, sub_received = fx.expense_by_month(sub_income, r_, key), fx.expense_by_month(sub_received, r_, key)
@@ -605,7 +618,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                                 slb_gain[j["month"]] += _d(j["credit"]) - _d(j["debit"])
                 else:
                     if was:
-                        expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
+                        paid = fx.expense_by_month(dict(paid), r_, key)
+                        expense = exempt_lines(fx.translate(b.journals or [], r_, key, lz.currency))[0] if s_x.get("exempt") else fx.expense_by_month(dict(expense), r_, key)
                     # rent paid before the first month with a rate is translated with the asset, at the starting month's rate
                     at: dict[str, Decimal] = defaultdict(lambda: D0)
                     for m, v in upfront.items():
@@ -622,7 +636,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             sub_future = sublease_future(sub_rows or b.rows or [], subs, ("" if released else moved) or (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "was": was, "released": released, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
+            "exempt": exempt, "was": was, "released": released, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "modGain": dict(mod_gain), "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "impairments": [{**x, "reason": next((v.reason for v in vs if v.event == "impairment" and v.effective_date.isoformat() == x["date"]), "")}
@@ -890,21 +904,24 @@ def sale_leaseback_note(leases: list[dict], since: str, end_date: str, currency:
         s, comm = lz.get("slb"), lz.get("commencement") or ""
         if not s or comm > end_date:
             continue
-        owed = _d(lz.get("slbOwed")) if s.get("exempt") else bal_at(lz["rows"], end_date[:7], "slbClosing")
+        moved = lz.get("moved") if not lz.get("exempt") else ""  # expensed until then, on the balance sheet since
+        owed = _d(lz.get("slbOwed")) if s.get("exempt") and not moved else bal_at(lz["rows"], end_date[:7], "slbClosing")
         if comm[:7] < since and not owed:
             continue
         lc = lz.get("fxFrom") or currency  # the sale's figures are in the lease's currency; the rows are in the functional one
         cur = lambda k, s=s, lc=lc: f"{lc} {m2(_d(s.get(k)))}"  # noqa: E731
         carried = f"{currency} {m2(_d(s['carryingFunctional']))}" if s.get("carryingFunctional") not in (None, "") else cur("carryingAmount")
         if s.get("isSale") and s.get("exempt"):
-            kind = "low-value" if lz.get("exempt") == "low_value" else "short-term"
+            kind = "low-value" if (lz.get("exempt") or lz.get("was")) == "low_value" else "short-term"
             d = _d(s.get("deferred"))
             line = (f"{lz['name']}: sold on {comm} for {cur('proceeds')} (fair value {cur('fairValue')}, carrying amount {carried}) and leased back. "
-                    f"The leaseback is a {kind} lease, so no right-of-use asset or lease liability is recognised and the rent is expensed (IFRS 16.6). "
+                    + (f"The leaseback was expensed as a {kind} lease until {moved}, when it went onto the balance sheet (IFRS 16.7). " if moved else
+                       f"The leaseback is a {kind} lease, so no right-of-use asset or lease liability is recognised and the rent is expensed (IFRS 16.6). ") +
                     f"The gain on the rights transferred to the buyer is {cur('gain')} (IFRS 16.100(a)); "
                     + (f"the {lc} {m2(d)} relating to the rights the leaseback keeps is deferred and reduces the lease expense over the leaseback."
                        if d > 0 else f"{lc} {m2(-d)} relating to the rights the leaseback keeps, with any rent paid in advance, is added to the lease expense over the leaseback."
-                       if d < 0 else "nothing relates to the rights the leaseback keeps."))
+                       if d < 0 else "nothing relates to the rights the leaseback keeps.")
+                    + (" What was still deferred when it went onto the balance sheet is part of the right-of-use asset." if d and moved else ""))
             if _d(s.get("financing")):
                 line += (f" The price was {cur('financing')} above fair value: that is financing from the buyer, repaid out of the rent (IFRS 16.101(b)). "
                          f"It stood at {currency} {m2(owed)} at {end_date}.")

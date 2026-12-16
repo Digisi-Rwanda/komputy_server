@@ -27,7 +27,7 @@ METHODS = {"use": "value in use", "sell": "fair value less costs of disposal"}
 
 def carrying(inputs: list[dict[str, Any]], on: str, dc: str) -> Decimal:
     """The right-of-use asset at the close of the day `on`, unrounded."""
-    segs = build_segments(put_on_balance(inputs)[1], dc)
+    segs = build_segments(put_on_balance(inputs, dc)[1], dc)
     if not segs or segs[-1].event == "termination":
         return ZERO
     return _rou_at(segs[-1], add_days(on, 1), segs[0].start, dc)

@@ -13,7 +13,7 @@ the 1 Jan instant, so the k-th periodic payment sits exactly k periods after com
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, ROUND_HALF_UP, Context, Decimal, localcontext
 from typing import Any
 
@@ -232,6 +232,9 @@ class Segment:
     incentives: Decimal = ZERO
     restoration_pv: Decimal = ZERO
     slb: Any = None  # domain.slb.SaleLeaseback on segment 0 of a sale and leaseback
+    loan_before: Decimal = ZERO  # the buyer's financing as it stood before the change
+    slb_released: Decimal = ZERO  # the buyer's financing this change extinguished (IFRS 9.3.3.3)
+    deferred: Decimal = ZERO  # a leaseback that was expensed: the gain on the rights kept that was still deferred
     moved: bool = False  # segment 0 of a lease that was expensed until then (put_on_balance)
     impairment: Decimal = ZERO  # written off the asset when the segment starts (IAS 36); negative: an earlier loss taken back
     impairment_functional: Decimal | None = None  # the same in the functional currency, for a lease in another one
@@ -256,9 +259,11 @@ class Segment:
             "derecRou": s2(self.derec_rou),
             "liabAdj": s2(self.liab_adj),
             "rouAdj": s2(self.rou_adj),
-            "gainLoss": s2(self.gain_loss),
+            "gainLoss": s2(self.gain_loss + self.slb_released),
             "penalty": s2(self.penalty),
             **({"slb": self.slb.to_json()} if self.slb is not None else {}),
+            **({"loanBefore": s2(self.loan_before), "loanAfter": s2(self.loan_before - self.slb_released)} if self.loan_before else {}),
+            **({"deferred": s2(self.deferred)} if self.deferred else {}),
             **({"moved": True, "carried": s2(self.prepaid)} if self.moved else {}),
             **({"impairment": s2(self.impairment)} if self.event == "impairment" else {}),
         }
@@ -331,10 +336,19 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 else [f for f in build_cash_flows(t) if i == 0 or pos(f) > (inp["start"], opens)]
             )
             sale = None
-            if i == 0:  # a sale and leaseback: the financing's share of the rent never reaches the lease
+            released = loan = ZERO
+            if i == 0 and inp.get("slb") is not None:  # a leaseback that was expensed until now (put_on_balance)
+                sale = replace(inp["slb"], steps=list(inp["slb"].steps))
+                flows = slb.lease_part(sale, flows)
+                released = next((x for p, _, x in sale.steps if p[0] == inp["start"]), ZERO)
+                loan = sale.balance((inp["start"], MONTH_END))
+            elif i == 0:  # a sale and leaseback: the financing's share of the rent never reaches the lease
                 sale, flows = slb.measure(t, flows, rate, day_count)
-            elif out:
-                flows = slb.less_financing(out[0].slb, flows)
+            elif out[0].slb is not None:  # the financing goes on as agreed at the start, as far as the rent still pays it
+                loan = out[0].slb.balance((inp["start"], opens))
+                if ev not in ASSET_EVENTS:
+                    released = out[0].slb.change((inp["start"], opens), flows, t)
+                flows = slb.lease_part(out[0].slb, flows)
             end = add_days(t["endDate"], 1)
             dep_end = add_days(t["usefulLifeEnd"], 1) if t.get("usefulLifeEnd") else end
             seg = Segment(
@@ -345,6 +359,8 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 flows,
                 t,
                 ev,
+                loan_before=loan,
+                slb_released=released,
             )
             if i == 0:
                 seg.L0 = pv_at(flows, comm, rate, comm, day_count)
@@ -358,7 +374,12 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 seg.incentives = D(t.get("incentivesReceived"))
                 seg.R0 = seg.L0 + seg.prepaid - seg.incentives + seg.idc + seg.restoration_pv
                 seg.moved = bool(inp.get("moved"))
-                if sale is not None:  # 100(a): the retained share of the carrying amount; 103: no right-of-use asset
+                if seg.moved and sale is not None:  # what was still deferred is in the asset, as 100(a) has it
+                    seg.slb, seg.deferred = sale, D(inp.get("deferred"))
+                    seg.R0 = r2(seg.L0) + r2(seg.prepaid) + r2(seg.restoration_pv) - seg.deferred  # its parts as posted, to the cent
+                    if seg.R0 < 0:  # an asset can't be less than nothing; the rest goes to profit or loss
+                        seg.gain_loss, seg.R0 = -seg.R0, ZERO
+                elif sale is not None:  # 100(a): the retained share of the carrying amount; 103: no right-of-use asset
                     seg.slb = sale
                     seg.R0 = sale.rou + seg.idc + seg.restoration_pv if sale.is_sale else ZERO
                 out.append(seg)
@@ -441,7 +462,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
             row.update(month=mk, periodEnd=add_days(f"{nmk}-01", -1), segment=0, hasEvent=False)
             row["provisionUnwind"] = prov_at(m_end) - prov_at(m_start)
             if month_key(comm) == mk:
-                row["additions"], row["rouAdditions"] = s0.L0, s0.R0
+                row["additions"], row["rouAdditions"], row["gainLoss"] = s0.L0, s0.R0, s0.gain_loss
             for i, seg in enumerate(segs):
                 seg_end = segs[i + 1].start if i + 1 < len(segs) else final
                 if i > 0 and m_start <= seg.start < m_end:
@@ -642,7 +663,7 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
         def base(kind: str, memo: str, r: dict[str, Any] = r) -> dict[str, Any]:
             return {"month": r["month"], "date": r["periodEnd"], "kind": kind, "memo": memo}
 
-        if s0.slb is not None and r["month"] == month_key(s0.start):
+        if s0.slb is not None and not s0.moved and r["month"] == month_key(s0.start):
             from komputy_workers.leases.domain import slb
 
             for acc, dr, cr in slb.initial_lines(s0.slb, s0.start, D(r["additions"]), D(r["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv):
@@ -662,6 +683,10 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
                 ["idc_clearing", ZERO, r2(s0.idc)],
                 ["restoration_provision", ZERO, r2(s0.restoration_pv)],
             ]
+            if s0.deferred:  # a leaseback that was expensed until now: what was still deferred goes into the asset
+                lines.append(["slb_deferred_gain", s0.deferred, ZERO] if s0.deferred > 0 else ["slb_deferred_loss", ZERO, -s0.deferred])
+            if s0.gain_loss:
+                lines.append(["modification_gain_loss", ZERO, r2(s0.gain_loss)])
             # absorb any rounding cent in the provision line so the entry always balances
             lines[5][2] += sum((x[1] - x[2] for x in lines), ZERO)
             for acc, dr, cr in lines:
@@ -692,8 +717,9 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
             D(r["payments"]),
         )
         if s0.slb is not None:
-            _pair(out, base("slb_interest", "Sale and leaseback financing: interest"), "slb_interest", "slb_financing", D(r.get("slbInterest")))
-            _pair(out, base("slb_payment", "Sale and leaseback financing: repaid from the rent"), "slb_financing", "cash_payable", D(r.get("slbPayments")))
+            from komputy_workers.leases.domain import slb
+
+            out += slb.financing_journals(r)
         _pair(
             out,
             base("depreciation", "ROU depreciation"),
@@ -809,12 +835,14 @@ def payments_due(segs: list[dict[str, Any]], start: str, days: int = 30) -> list
     return [f for f in contract_flows(segs) if start <= f.date < end and f.amount > 0]
 
 
-def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[list[tuple[str, str, Decimal]], Decimal]:
+def exempt_walk(segs: list[dict[str, Any]], until: str | None = None, total: Decimal | None = None) -> tuple[list[tuple[str, str, Decimal]], Decimal]:
     """(month, memo, cumulative expense after it) for an expensed lease and its changes, and the expense to `until`.
 
     A change to a short-term lease makes it a new lease from that date (IFRS 16.7), so what is already expensed stays
     and the rest of the payments, as changed, is spread evenly over the term that is left. With `asPaid` on the first
-    input the expense is each month's rent as it falls due (IFRS for SMEs 20.15(b))."""
+    input the expense is each month's rent as it falls due (IFRS for SMEs 20.15(b)). "financing" on an input is the part of
+    the contract's payments that repays the buyer in a sale and leaseback. `total` spreads a fixed amount the same way,
+    instead of the rent (the gain such a leaseback defers)."""
     segs = [s for s in segs if s.get("event") not in ASSET_EVENTS]  # a sublease leaves the head lease's rent as it was
     out: list[tuple[str, str, Decimal]] = []
     cum = ZERO
@@ -832,7 +860,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
             start = s["start"]
             if until is not None and start >= until:
                 break
-            left = sum((f.amount for f in contract_flows(segs[: i + 1])), ZERO) - cum
+            left = (total if total is not None else sum((f.amount for f in contract_flows(segs[: i + 1])), ZERO) - D(s.get("financing"))) - cum
             if s.get("event") == "termination":
                 cum += left
                 out.append((month_key(start), "Lease ended early: rent paid or owed for the days not used, and any penalty", cum))
@@ -856,7 +884,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
 def exempt_chain_expense(segs: list[dict[str, Any]], until: str | None = None) -> list[dict[str, Any]]:
     """The journals of an expensed lease with its changes (see exempt_walk), up to `until`; one without changes is
     exempt_expense."""
-    if len(segs) == 1 and until is None and not segs[0].get("asPaid") and not segs[0].get("since"):
+    if len(segs) == 1 and until is None and not any(segs[0].get(k) for k in ("asPaid", "since", "financing")):
         return exempt_expense(segs[0]["terms"])
     out: list[dict[str, Any]] = []
     prev = ZERO
@@ -867,20 +895,27 @@ def exempt_chain_expense(segs: list[dict[str, Any]], until: str | None = None) -
     return out
 
 
-def put_on_balance(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def put_on_balance(inputs: list[dict[str, Any]], day_count: str = "periodic") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """An expensed lease that stops qualifying: (the inputs while it was expensed, the inputs from then on).
 
     It is a new lease from that date (IFRS 16.7), recognised at the present value of the payments still to be made (26).
     The asset is that liability plus the rent paid so far that isn't expensed yet (24(b)), or less the rent expensed but
     not paid yet. What is already expensed stays. Costs, incentives and prepayments from the first start belonged to the
-    expensed lease. A sublease that makes a low-value lease stop qualifying (B7) starts the same day, on the new asset."""
+    expensed lease. A sublease that makes a low-value lease stop qualifying (B7) starts the same day, on the new asset.
+    A sale and leaseback brings what is still deferred of the gain on the rights kept, and the buyer's financing goes on."""
     k = next((i for i, x in enumerate(inputs) if x.get("capitalised")), None)
     if not k:
         return [], inputs
-    past, here = inputs[:k], inputs[k]
+    past, here, carried = inputs[:k], inputs[k], {}
+    if (here["terms"].get("saleLeaseback") or {}).get("isSale"):
+        from komputy_workers.leases.domain import slb
+
+        sale, segs = slb.followed(inputs[: k + 1], day_count)
+        past = segs[:k]
+        carried = {"slb": sale, "deferred": slb.deferred_left(sale, past, here["start"])}
     done = r2(exempt_walk(past, here["start"])[1])
     terms = {**here["terms"], "prepaidBeforeCommencement": str(-done), "initialDirectCosts": "0", "incentivesReceived": "0"}
-    out = [{**here, "event": "initial", "terms": terms, "moved": True, "scopeDecrease": None}]
+    out = [{**here, "event": "initial", "terms": terms, "moved": True, "scopeDecrease": None, **carried}]
     if here["event"] == "sublease":
         out[0]["terms"] = {**terms, "subleases": here["terms"]["subleases"][:-1]}
         out.append({**here, "capitalised": False})
@@ -892,7 +927,7 @@ def paid_at_start(inputs: list[dict[str, Any]], day_count: str = "periodic") -> 
     never in the liability, so the schedule's payments leave them out; the total cash outflow (53(g)) needs them. Rent
     entered as paid before the start has no date, so it counts in the month the lease starts. For an expensed lease put on
     the balance sheet, only what is due that day: earlier rent was a payment of the expensed lease."""
-    inputs = put_on_balance(inputs)[1]
+    inputs = put_on_balance(inputs, day_count)[1]
     out: dict[str, Decimal] = {}
     if not inputs:
         return out
@@ -918,11 +953,12 @@ def expensed_rows(start: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return out
 
 
-def exempt_impact(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> dict[str, str]:
-    """What a change does to the expense still to come, for the form: the total from its date, before and after it."""
+def exempt_impact(before: list[dict[str, Any]], after: list[dict[str, Any]], deferred: Decimal = ZERO) -> dict[str, str]:
+    """What a change does to the expense still to come, for the form: the total from its date, before and after it.
+    `deferred` is what a sale and leaseback still has to release against it."""
     eff = after[-1]["start"]
-    done = exempt_walk(before, eff)[1]
-    total = [sum((f.amount for f in contract_flows(x)), ZERO) for x in (before, after)]
+    done = exempt_walk(before, eff)[1] + deferred
+    total = [sum((f.amount for f in contract_flows(x)), ZERO) - D(x[-1].get("financing")) for x in (before, after)]
     return {"before": s2(r2(total[0] - done)), "after": s2(r2(total[1] - done)), "endDate": eff if after[-1].get("event") == "termination" else after[-1]["terms"]["endDate"]}
 
 
@@ -956,10 +992,11 @@ def integrity_checks(
         })
     if segs and segs[0].slb is not None:
         fin_in = total("slbAdditions") + total("slbInterest")
+        fin_out = total("slbPayments") + sum((D(r.get("slbReleased")) for r in rows), ZERO)
         extra.append({
             "id": "slb-zero",
             "label": "Sale and leaseback financing is repaid by the end",
-            "ok": terminated or (bool(last) and D(last["slbClosing"]) == 0 and abs(fin_in - total("slbPayments")) <= tol),
+            "ok": bool(last) and D(last["slbClosing"]) == 0 and abs(fin_in - fin_out) <= tol,
             "expected": "0.00",
             "actual": last["slbClosing"] if last else "-",
         })
@@ -1029,20 +1066,25 @@ class Computation:
 
 
 def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Computation:
-    past, inputs = put_on_balance(inputs)
+    past, inputs = put_on_balance(inputs, day_count)
     segs = build_segments(inputs, day_count)
     rows = build_schedule(segs, day_count)
+    s0, sold = segs[0] if segs else None, []
     if past:
         rows = [*expensed_rows(past[0]["start"], rows), *rows]
-    if segs and segs[0].slb is not None and rows:
+    if s0 is not None and s0.slb is not None and rows:
         from komputy_workers.leases.domain import slb
 
-        s0 = segs[0]
-        lines = slb.initial_lines(s0.slb, s0.start, D(rows[0]["additions"]), D(rows[0]["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv)
-        slb.schedule(s0.slb, rows, s0.start, day_count, lines[-1][2] - lines[-1][1])
+        if past:
+            sold = slb.expensed_journals(s0.slb, past, inputs[0]["start"])
+            gain = sum((D(j["credit"]) - D(j["debit"]) for j in sold if j["account"] == "slb_gain"), ZERO)
+        else:
+            lines = slb.initial_lines(s0.slb, s0.start, D(rows[0]["additions"]), D(rows[0]["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv)
+            gain = lines[-1][2] - lines[-1][1]
+        slb.schedule(s0.slb, rows, gain)
     journals = build_journals(rows, segs)
     if past:
-        journals = [*exempt_chain_expense(past, inputs[0]["start"]), *journals]
+        journals = [*(sold or exempt_chain_expense(past, inputs[0]["start"])), *journals]
     if segs and segs[-1].terms.get("subleases"):
         from komputy_workers.leases.domain import sublease
 

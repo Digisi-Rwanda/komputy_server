@@ -288,6 +288,13 @@
       "when": 1797432735047,
       "tag": "0040_sme_finance_to_operating",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797452849997,
+      "tag": "0041_leaseback_changes",
+      "breakpoints": true
     }
   ]
 }

@@ -19,7 +19,7 @@ from komputy_workers.leases.common import (
     validate_version,
     version_ns,
 )
-from komputy_workers.leases.domain import impairment, sublease
+from komputy_workers.leases.domain import impairment, slb, sublease
 from komputy_workers.leases.domain.dates import is_iso_date, month_key
 from komputy_workers.leases.domain.engine import compute, exempt_impact, s2
 from komputy_workers.runtime.db import tenant_tx
@@ -41,8 +41,6 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         if exemption == "low_value":
             return None, {"event": ("A lease of a low-value asset that you sublet, or expect to sublet, doesn't qualify for the "
                                     "low-value exemption (IFRS 16 B7).")}
-        if exemption == "short_term" and terms.get("saleLeaseback"):
-            return None, {"event": "Subleases of an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
         short_term = exemption == "short_term"
         errs = sublease.errors(s, eff, terms, subs)
         if short_term and s.get("classification") == "finance":
@@ -110,7 +108,7 @@ async def capitalise(conn: Any, lease: Any, vs: list[Any], ev: dict[str, Any], m
     The rate is the one given, or the company's for the time left."""
     last = chain_of(vs)[-1]
     eff, kind = ev.get("effectiveDate") or "", ev.get("event")
-    if exemption == "none" or (last.terms or {}).get("saleLeaseback") or not is_iso_date(eff) or eff <= last.terms["commencementDate"]:
+    if exemption == "none" or not is_iso_date(eff) or eff <= last.terms["commencementDate"]:
         return None
     end = ev.get("newEndDate") or last.terms["endDate"]
     if exemption == "short_term" and kind in ("term", "modification"):
@@ -176,8 +174,16 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         if v.event == "sublease_end" and exemption != "none":
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v), "sublease": end_preview(sublease.exempt_books(v.terms)[0], v)}
         if exemption != "none" and v.event != "sublease":  # no liability to remeasure: the rest of the rent is spread again
+            before, after, deferred = segment_inputs(ch), segment_inputs([*ch, v]), D(0)
+            released = D(0)
+            if (slb.facts(ch[0].terms) or {}).get("isSale"):  # less what repays the buyer, and what is still deferred
+                dc = await day_count(conn, payload.tenantId)
+                sale, before = slb.followed(before, dc)
+                deferred = slb.deferred_left(sale, before, after[-1]["start"])
+                sale, after = slb.followed(after, dc)
+                released = sale.steps[-1][2] if sale.steps and sale.steps[-1][0][0] == after[-1]["start"] else D(0)
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
-                    "expense": exempt_impact(segment_inputs(ch), segment_inputs([*ch, v]))}
+                    "expense": {**exempt_impact(before, after, deferred), **({"loanReleased": s2(released)} if released else {})}}
         if exemption != "none":  # an operating sublease of a short-term lease (B58(a)): nothing leaves the books
             rec = v.terms["subleases"][-1]
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
@@ -189,7 +195,7 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         "errors": {},
         "ok": c.ok,
         "segment": seg,
-        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in (*(("initial",) if moved else ()), "remeasurement", "derecognition", "sublease_initial", "sublease_end")],
+        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in (*(("initial",) if moved else ()), "remeasurement", "derecognition", "slb_change", "sublease_initial", "sublease_end")],
         "draft": draft_of(v),
         **({"sublease": {**sublease_preview(c, v, month), **({"headLiability": s2(c.segments[0].L0), "headRou": s2(c.segments[0].R0)} if moved else {})}} if v.event == "sublease" else {}),
         **({"sublease": end_preview(c.rows, v)} if v.event == "sublease_end" else {}),

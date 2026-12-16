@@ -131,7 +131,7 @@ async def setup(tid: str, period: str = "2027-01") -> None:
             )
 
 
-async def approve(tid: str, version_id: str, lease_id: str) -> None:
+async def approve(tid: str, version_id: str, lease_id: str, expensed: bool = False) -> None:
     """Nest decide(approve): status + effective date, then the books job."""
     async with tenant_tx(tid) as c:
         vt = table("lease_versions")
@@ -148,10 +148,10 @@ async def approve(tid: str, version_id: str, lease_id: str) -> None:
         mode="books",
         requestedBy=REV,
     )
-    assert r["rows"] > 0
+    assert expensed or r["rows"] > 0
 
 
-async def approved_lease(tid: str, terms: dict | None = None) -> str:
+async def approved_lease(tid: str, terms: dict | None = None, assess: dict | None = None) -> str:
     lid, vid, cp = nid(), nid(), nid()
     async with tenant_tx(tid) as c:
         ent = (await c.execute(select(table("lease_entities")))).first()
@@ -184,7 +184,7 @@ async def approved_lease(tid: str, terms: dict | None = None) -> str:
                 event="initial",
                 reason="New lease",
                 terms=terms or TERMS,
-                assessment=ASSESS,
+                assessment=assess or ASSESS,
                 rate={"value": "0.10", "source": "override", "reason": "Blueprint example"},
                 comments=[],
                 created_by=PREP,
@@ -194,7 +194,7 @@ async def approved_lease(tid: str, terms: dict | None = None) -> str:
         calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP
     )
     assert r["errors"] == {} and r["checksOk"] and r["computation"]
-    await approve(tid, vid, lid)
+    await approve(tid, vid, lid, expensed=assess is not None)
     return lid
 
 
@@ -595,6 +595,73 @@ async def test_notes_for_a_period_leave_out_a_change_that_takes_effect_after_it(
                                            terms=terms, assessment=v.assessment, rate={**v.rate, "value": "0.2"}, comments=[], created_by=PREP))
     await approve(tid, vid, lid)
     assert await tables() == before
+
+
+async def test_an_expensed_leaseback_changes_is_sublet_and_goes_onto_the_balance_sheet(tid: str) -> None:
+    """IFRS 16.6-7, 98-103: each change through the form's preview, its approval, the books and the notes."""
+    from komputy_workers.leases.disclosures import notes
+
+    await setup(tid)
+    terms = {**TERMS, "endDate": "2027-12-31", "paymentRule": {**TERMS["paymentRule"], "amount": "2000", "frequency": "monthly"},
+             "saleLeaseback": {"isSale": True, "carryingAmount": "100000", "fairValue": "180000", "proceeds": "190000"}}
+    lid = await approved_lease(tid, terms, {**ASSESS, "exemption": "short_term", "exemptionRationale": "12 months"})
+    bt, vt = table("lease_books"), table("lease_versions")
+
+    async def change(ev: dict) -> dict:
+        p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"reason": "Agreed", **ev}, requestedBy=PREP)
+        assert p["ok"], p["errors"]
+        d, vid = p["draft"], nid()
+        async with tenant_tx(tid) as c:
+            await c.execute(vt.insert().values(id=vid, tenant_id=tid, lease_id=lid, n=d["n"], status="draft", event=d["event"], reason=d["reason"], effective_date=date.fromisoformat(d["effectiveDate"]),
+                                               terms=d["terms"], assessment=d["assessment"], rate=d["rate"], comments=[], created_by=PREP))
+        r = await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP)
+        assert r["checksOk"], r["errors"]
+        await approve(tid, vid, lid, expensed=True)
+        return p
+
+    async def state(key: str) -> tuple[Any, dict, dict]:
+        async with tenant_tx(tid) as c:
+            b = (await c.execute(select(bt).where(bt.c.lease_id == lid))).first()
+            pack = await notes(c, tid, key)
+        t: dict[str, Decimal] = {}
+        for j in b.journals:
+            t[j["account"]] = t.get(j["account"], Decimal(0)) + Decimal(j["debit"]) - Decimal(j["credit"])
+        assert sum(t.values()) == 0 and not t["slb_financing"] and not t.get("slb_deferred_gain")
+        return b, t, {n["id"]: n for n in pack["notes"]}
+
+    p = await change({"event": "modification", "effectiveDate": "2027-04-01", "newAmount": "2500"})
+    assert Decimal(p["expense"]["after"]) - Decimal(p["expense"]["before"]) == 9 * 500
+    b, t, _ = await state("2027-12")
+    assert b.exempt and t["cash_payable"] == Decimal(190000 - 3 * 2000 - 9 * 2500)
+
+    p = await change({"event": "sublease", "effectiveDate": "2027-05-01",
+                      "sublease": {"sublessee": "Shop", "start": "2027-05-01", "endDate": "2027-10-31", "amount": "600", "frequency": "monthly", "timing": "arrears", "share": "0.5"}})
+    assert p["sublease"]["classification"] == "operating"
+    b, t, n = await state("2027-12")
+    assert t["sublease_income"] == Decimal(-3600) and "Subleases" in str([x["title"] for x in n.values()])
+
+    p = await change({"event": "term", "effectiveDate": "2027-07-01", "newEndDate": "2029-06-30"})
+    assert p["draft"]["assessment"]["exemption"] == "none" and any(j["account"] == "slb_deferred_gain" for j in p["journals"])
+    b, t, n = await state("2027-12")
+    rows = {r["month"]: r for r in b.rows}
+    assert not b.exempt and rows["2027-06"]["liabClosing"] == "0.00" < rows["2027-07"]["liabClosing"] and not t["lease_liability"]
+    assert "until 2027-07-01, when it went onto the balance sheet" in n["slb"]["text"][0]
+    pl = {r["label"]: r["values"][0] for r in n["pl"]["tables"][0]["rows"] if r["values"]}
+    gain = next(v for k, v in pl.items() if "sale and leaseback" in k and "ain" in k)
+    sold = [j for j in b.journals if j["account"] == "slb_gain"]
+    assert Decimal(gain) == -Decimal(sold[0]["credit"])
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        assert not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
+
+
+async def test_a_leaseback_that_was_not_a_sale_cannot_be_ended_early(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid, {**TERMS, "saleLeaseback": {"isSale": False, "carryingAmount": "0", "fairValue": "0", "proceeds": "25000"}})
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"event": "termination", "effectiveDate": "2028-06-01", "reason": "x"}, requestedBy=PREP)
+    assert "wasn't a sale" in p["errors"]["event"]
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"event": "modification", "effectiveDate": "2028-06-01", "newAmount": "11000", "reason": "x"}, requestedBy=PREP)
+    assert p["ok"] and p["segment"]["R0"] == "0.00" and Decimal(p["segment"]["gainLoss"]) < 0
 
 
 async def test_a_finance_lease_that_becomes_operating_under_ifrs_for_smes(tid: str) -> None:

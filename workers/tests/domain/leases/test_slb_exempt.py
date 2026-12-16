@@ -20,6 +20,10 @@ def _terms(amount: str, **sale) -> dict:
     }
 
 
+def _books(t: dict) -> tuple:
+    return slb.exempt_books([{"start": t["commencementDate"], "terms": t, "rate": "0.06", "event": "initial"}], "periodic")
+
+
 def _totals(js: list[dict], kind: str | None = None) -> dict[str, D]:
     out: dict[str, D] = defaultdict(lambda: D(0))
     for j in js:
@@ -30,7 +34,7 @@ def _totals(js: list[dict], kind: str | None = None) -> dict[str, D]:
 
 def test_at_fair_value_the_gain_is_only_on_the_rights_transferred():
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1800000")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     assert sl.exempt and sl.financing == 0 and sl.prepayment == 0
     share = sl.rights / sl.fair_value  # what the 12-month leaseback is worth, as a share of the asset
     assert D("0.12") < share < D("0.14")
@@ -50,14 +54,14 @@ def test_at_fair_value_the_gain_is_only_on_the_rights_transferred():
 def test_the_gain_is_the_same_as_when_the_leaseback_is_on_the_books():
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1800000")
     on_books = compute([{"start": "2026-01-01", "terms": t, "rate": "0.06", "event": "initial"}], "periodic")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     assert abs(sl.gain - on_books.segments[0].slb.gain) < D("0.000001")
     assert abs(_totals(js, "initial")["slb_gain"] - _totals(on_books.journals, "initial")["slb_gain"]) <= D("0.01")  # each entry rounds to its own cent
 
 
 def test_a_price_above_fair_value_is_the_buyers_financing_repaid_from_the_rent():
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1900000")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     assert sl.financing == D("100000")
     init, end = _totals(js, "initial"), _totals(js)
     assert init["slb_financing"] == D("-100000.00")
@@ -72,7 +76,7 @@ def test_a_price_above_fair_value_is_the_buyers_financing_repaid_from_the_rent()
 
 def test_a_price_below_fair_value_is_rent_paid_in_advance():
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1700000")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     assert sl.prepayment == D("100000")
     init, end = _totals(js, "initial"), _totals(js)
     # the gain on the rights kept, less the 100,000 of rent paid in advance, is deferred
@@ -85,7 +89,7 @@ def test_a_price_below_fair_value_is_rent_paid_in_advance():
 
 def test_a_loss_on_the_rights_kept_adds_to_the_rent():
     t = _terms("20000", carryingAmount="2000000", fairValue="1800000", proceeds="1800000")
-    _, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    _, js = _books(t)
     init, end = _totals(js, "initial"), _totals(js)
     assert init["slb_deferred_loss"] > 0 and init["slb_gain"] > 0  # a loss: on the rights transferred now, the rest over the leaseback
     assert end["slb_deferred_loss"] == 0
@@ -96,7 +100,7 @@ def test_not_a_sale_has_no_leaseback_to_exempt():
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1800000")
     t["saleLeaseback"]["isSale"] = False
     try:
-        slb.exempt_books(t, t, D("0.06"), "periodic")
+        _books(t)
     except ValueError:
         return
     raise AssertionError("a transfer that isn't a sale must be refused")
@@ -106,7 +110,7 @@ def test_in_another_currency_the_deferral_leaves_at_the_rate_it_came_in_at():
     """USD leaseback, RWF books: the sale at the rate on its date, the deferred gain released at that same rate, so it
     clears to the franc; the rent takes the difference from the month's average."""
     t = _terms("20000", carryingAmount="1300000000", carryingRate="1300", fairValue="1800000", proceeds="1800000")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     assert sl.carrying == D("1000000")  # 1.3bn RWF at 1,300 is USD 1m
     rates = {f"2026-{m:02d}": (D(1280 + 5 * m), D(1278 + 5 * m)) for m in range(1, 13)}  # closing, average: the franc weakens
     tl = fx.translate(js, rates, "2026-12", "USD")
@@ -132,7 +136,7 @@ def test_the_note_says_the_leaseback_is_off_the_books_and_what_waits():
     from komputy_workers.leases.disclosures import sale_leaseback_note
 
     t = _terms("20000", carryingAmount="1000000", fairValue="1800000", proceeds="1900000")
-    sl, js = slb.exempt_books(t, t, D("0.06"), "periodic")
+    sl, js = _books(t)
     owed = sum((D(j["credit"]) - D(j["debit"]) for j in js if j["account"] == "slb_financing" and j["month"] <= "2026-06"), D(0))
     note = sale_leaseback_note([{"name": "Depot", "slb": sl.to_json(), "commencement": "2026-01-01", "rows": [], "exempt": "short_term", "slbOwed": owed}],
                                "2025-01", "2026-06-30", "USD")
