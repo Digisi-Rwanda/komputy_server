@@ -22,7 +22,7 @@ const PortfolioRow = z.looseObject({
 export const PortfolioOut = z.object({
   period: z.string(), currency: z.string(), register: z.array(PortfolioRow),
   overview: z.object({
-    liability: decimal, rou: decimal, current: decimal, nonCurrent: decimal, due30: decimal, due30Count: z.number(), expiring12: z.number(), active: z.number(), entities: z.number(),
+    liability: decimal, rou: decimal, current: decimal, nonCurrent: decimal, due30: decimal, due30Count: z.number(), due30First: z.string().nullable().default(null), expiring12: z.number(), active: z.number(), entities: z.number(),
     byClass: z.array(z.tuple([z.string(), decimal])),
     rollForward: z.array(z.object({ label: z.string(), value: decimal, kind: z.literal("total").optional() })),
     /** [leaseId, code, name, counterparty, end, liability] */
@@ -42,7 +42,7 @@ export const DashboardOut = z.object({
   currency: z.string(),
   totals: z.object({ liability: decimal, rou: decimal, lastLiability: decimal.nullable(), lastRou: decimal.nullable(), active: z.number().int(), limit: z.number().int().nullable() }),
   rundown: z.array(z.object({ month: z.string(), liability: decimal, rou: decimal })),
-  /** Next month's scheduled payments (schedules are monthly): total, leases paying, earliest due date (ISO). */
+  /** Rent due in the next 30 days on every lease, expensed ones included: total, leases paying, first due date (ISO). */
   next30: z.object({ amount: decimal, count: z.number().int(), due: z.string().nullable() }),
   /** Lease currencies left out of the totals until their exchange rates are in Settings (IAS 21). */
   untranslated: z.array(z.string()).default([]),

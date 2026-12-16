@@ -17,9 +17,9 @@ from sqlalchemy import select
 from komputy_workers.contracts import LeasesReportPayload
 from komputy_workers.leases import disclosures
 from komputy_workers.leases.close import books_of, posted_of
-from komputy_workers.leases.common import invalid, new_id
-from komputy_workers.leases.domain.dates import month_end
-from komputy_workers.leases.domain.engine import group_schedule
+from komputy_workers.leases.common import invalid, new_id, segment_inputs, today
+from komputy_workers.leases.domain.dates import add_days, month_end
+from komputy_workers.leases.domain.engine import group_schedule, payments_due
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.events import publish
 from komputy_workers.runtime.registry import JobContext, job
@@ -46,6 +46,12 @@ def _add_months(key: str, n: int) -> str:
     y, m = int(key[:4]), int(key[5:7]) + n
     y, m = y + (m - 1) // 12, (m - 1) % 12 + 1
     return f"{y:04d}-{m:02d}"
+
+
+def latest_closing(rates: dict[str, Any], key: str) -> Decimal | None:
+    """The closing rate of the latest month up to `key`; None when there is no rate yet."""
+    months = [m for m in rates if m <= key and rates[m][0]]
+    return rates[max(months)][0] if months else None
 
 
 async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]:
@@ -76,7 +82,8 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
     rou_class: dict[str, list[Decimal]] = defaultdict(lambda: [D0, D0])  # [ROU carrying, depreciation YTD]
     maturity = {"< 1 yr": D0, "1 to 2 yrs": D0, "2 to 5 yrs": D0, "> 5 yrs": D0}
     roll: dict[str, Decimal] = defaultdict(lambda: D0)
-    due30, due30n = D0, 0
+    due30, due30n, due_first = D0, 0, ""
+    due_from = today() if key == today()[:7] else add_days(month_end(key), 1)  # a past period: the 30 days after it
     register = []
     for lz in leases:
         vs = versions.get(lz.id, [])
@@ -118,10 +125,15 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
                         "< 1 yr" if y <= 12 else "1 to 2 yrs" if y <= 24 else "2 to 5 yrs" if y <= 60 else "> 5 yrs"
                     )
                     maturity[bucket] += _d(r.get("payments"))
-            nxt = rows.get(_add_months(key, 1))
-            if nxt and _d(nxt.get("payments")):
-                due30 += _d(nxt.get("payments"))
+            # from the contract, not the schedule: an expensed lease has no schedule, and its rent is due all the same
+            due = payments_due(segment_inputs(approved), due_from)
+            rate_now = latest_closing(rates.get(lz.currency, {}), key) if functional and lz.currency != functional else Decimal(1)
+            if due and rate_now is None:
+                untranslated.add(lz.currency)
+            elif due:
+                due30 += sum((f.amount for f in due), D0) * rate_now
                 due30n += 1
+                due_first = min(due_first or due[0].date, *(f.date for f in due))
         end = (terms or {}).get("endDate") or (lz.contract_end_date.isoformat() if lz.contract_end_date else None)
         status = UI_STATUS.get(latest.status, latest.status) if latest else "draft"
         if latest and latest.status == "approved" and latest.event not in (None, "", "initial", "new"):
@@ -176,6 +188,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
             "nonCurrent": m2(tot["liability"] - tot["current"]),
             "due30": m2(due30),
             "due30Count": due30n,
+            "due30First": due_first or None,
             "expiring12": len(expiring),
             "active": len(active),
             "entities": 1 if entity else 0,

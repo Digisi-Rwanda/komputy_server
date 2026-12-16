@@ -752,6 +752,12 @@ def exempt_flows(segs: list[dict[str, Any]]) -> list[Flow]:
     return flows
 
 
+def payments_due(segs: list[dict[str, Any]], start: str, days: int = 30) -> list[Flow]:
+    """The contract's payments dated from `start` for `days` days, on any lease: on the balance sheet or expensed."""
+    end = add_days(start, days)
+    return [f for f in exempt_flows(segs) if start <= f.date < end and f.amount > 0]
+
+
 def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[list[tuple[str, str, Decimal]], Decimal]:
     """(month, memo, cumulative expense after it) for an expensed lease and its changes, and the expense to `until`.
 

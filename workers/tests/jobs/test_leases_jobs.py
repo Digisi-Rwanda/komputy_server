@@ -359,7 +359,7 @@ async def test_close_catch_up(tid: str) -> None:
 
 async def test_reports(tid: str) -> None:
     await setup(tid)
-    lid = await approved_lease(tid)
+    lid = await approved_lease(tid, {**TERMS, "paymentRule": {**TERMS["paymentRule"], "frequency": "monthly", "timing": "advance"}})
     pf = await run(
         report,
         "leases.report",
@@ -374,6 +374,8 @@ async def test_reports(tid: str) -> None:
     assert Decimal(ov["liability"]) > 0 and Decimal(ov["current"]) + Decimal(ov["nonCurrent"]) == Decimal(
         ov["liability"]
     )
+    # another period than today's: the 30 days after it
+    assert (ov["due30"], ov["due30Count"], ov["due30First"]) == ("10000.00", 1, "2027-07-01")
     sch = await run(
         report,
         "leases.report",
