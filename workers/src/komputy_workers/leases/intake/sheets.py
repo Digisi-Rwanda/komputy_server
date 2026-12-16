@@ -328,7 +328,7 @@ async def ai_mapping(sheets: list[tuple[str, list[list[str]]]], mapping: list[di
 _EXAMPLES = {
     "Leases": [
         ["HQ-01", "Head office Kigali", "", "FIN", "property", "Vision City Estates", "Kigali", "RWF", "2027-01-01", "2031-12-31", "monthly", "advance", "2", "", "", "", "1200000", "0", "8000000", "9000000", "none", "", "false", ""],
-        ["FLEET-07", "Toyota Hilux x4", "", "OPS", "vehicles", "Rwanda Motor Leasing", "Kigali", "RWF", "2027-02-01", "2030-01-31", "monthly", "arrears", "0", "14.5", "0", "0", "0", "0", "none", "5000000", "true", ""],
+        ["FLEET-07", "Toyota Hilux x4", "", "OPS", "vehicles", "Rwanda Motor Leasing", "Kigali", "RWF", "2027-02-01", "2030-01-31", "monthly", "arrears", "0", "", "", "14.5", "0", "0", "0", "0", "none", "5000000", "true", ""],
     ],
     "Payments": [
         ["HQ-01", "2027-01-01", "2028-12-31", "4500000", "monthly", "fixed", "", ""],

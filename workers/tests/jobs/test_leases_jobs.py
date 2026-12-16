@@ -466,7 +466,7 @@ async def test_import_mixed_rows(tid: str) -> None:
         "IMP-1,Branch A,property,Vision City Estates,Kigali,USD,2027-01-01,2031-12-31,4500,monthly,advance,2,5,12,,0,0,0,none",
         "IMP-2,Fleet B,vehicles,Rwanda Motor Leasing,Kigali,USD,2027-02-01,2030-01-31,1850,monthly,arrears,0,,,0.145,0,0,0,none",
         "IMP-3,Bad dates,property,Akagera,Kigali,USD,45658,2030-01-31,1000,monthly,arrears,0,,,,0,0,0,none",
-        "IMP-4,Wrong currency,property,Akagera,Kigali,EUR,2027-01-01,2030-01-31,1000,monthly,arrears,0,,,,0,0,0,none",
+        "IMP-4,Not a currency,property,Akagera,Kigali,EURO,2027-01-01,2030-01-31,1000,monthly,arrears,0,,,,0,0,0,none",
         "IMP-6,Negative,equipment,Equip Ltd,Kigali,USD,2027-01-01,2028-12-31,-50,monthly,arrears,0,,,,0,0,0,none",
     ]
     raw = ("\n".join([hdr, *rows]) + "\n").encode()
@@ -522,7 +522,7 @@ async def test_import_mixed_rows(tid: str) -> None:
     async with tenant_tx(tid) as c:
         issues = [i for r in (await c.execute(select(rt.c.issues).where(rt.c.batch_id == bid))).scalars() for i in r]
         msgs = " ".join(i["message"] for i in issues)
-        for s in ("Excel date number", "Only USD", "isn't a positive amount", "looks like a decimal"):
+        for s in ("Excel date number", "isn't a currency code", "isn't a positive amount", "looks like a decimal"):
             assert s in msgs, s
         await c.execute(bt.update().where(bt.c.id == bid).values(status="committing", committed_by=REV))
     r = await run(import_commit, "leases.import_commit", tid, tenantId=tid, batchId=bid, requestedBy=REV)

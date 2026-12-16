@@ -33,8 +33,8 @@ async def test_intake_sheet_parse_and_commit(tid: str) -> None:  # noqa: F811
         b = (await c.execute(select(bt).where(bt.c.id == bid))).first()
         assert b.status == "review" and b.sheets[0]["samples"]
         rows = {x.ref: x for x in (await c.execute(select(rt).where(rt.c.batch_id == bid))).all()}
-        # template examples are RWF, the test entity is USD: the check flags it, a user edit fixes it
-        assert rows["HQ-01"].status == "error"
+        # template examples are RWF, the test entity is USD: the check asks for a review (it is translated at month-end), a user edit settles it
+        assert rows["HQ-01"].status == "needs_review"
         for x in rows.values():
             f = dict(x.fields)
             f["currency"] = {"value": "USD", "source": "user"}

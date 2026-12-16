@@ -1,6 +1,7 @@
 """Lease intake: sheet mapping (template, foreign layout, ledger), checks, Komputy form, extraction (mocked Claude), step rents."""
 
 import io
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,15 @@ def items_of(raw: bytes, name: str = "f.xlsx", preset: str | None = None) -> tup
     sheets = read_sheets(name, raw)
     m = auto_mapping(sheets, PRESETS.get(preset or ""))
     return m, build_items(sheets, m)
+
+
+def test_template_samples_are_under_their_headings() -> None:
+    """The shipped file too: a row two cells short once put the discount rate under the yearly increase."""
+    shipped = Path(__file__).parents[4] / "api/src/modules/leases/intake/assets/komputy_leases_template_v2.xlsx"
+    for raw in (template_v2(), shipped.read_bytes()):
+        head, *rows = dict(read_sheets("template.xlsx", raw))["Leases"][:3]
+        fleet = dict(zip(head, rows[1], strict=False))
+        assert (fleet["discount_rate_pct"], fleet["exemption"], fleet["purchase_option_certain"]) == ("14.5", "none", "true")
 
 
 def test_template_v2_roundtrip() -> None:
