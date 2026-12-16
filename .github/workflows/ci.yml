@@ -17,12 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: public.ecr.aws/docker/library/postgres:17 # the official image; Docker Hub limits downloads from GitHub
         env: { POSTGRES_USER: komputy, POSTGRES_PASSWORD: komputy, POSTGRES_DB: komputy }
         ports: ["5450:5432"]
         options: --health-cmd "pg_isready -U komputy" --health-interval 5s --health-retries 10
       redis:
-        image: redis:7
+        image: public.ecr.aws/docker/library/redis:7
         ports: ["6450:6379"]
         options: --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
     env:
