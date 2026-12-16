@@ -12,6 +12,9 @@ first year (C3).
   losses on modifications and early ends) is in the operating category by default (52; B61 for derecognition).
 - Cash flows (IAS 7 as amended by IFRS 18): principal in financing (17(e)); interest paid in financing (34A) unless the
   entity invests or finances customers as a main business and follows its profit or loss classification (34B-34D).
+- Lease payments made on or before the start date are in the right-of-use asset, not the liability. IAS 7 doesn't name
+  them and practice is split between investing and financing (IASB staff paper 20B, December 2025, C7): investing by
+  default, as spending that results in a recognised asset (16). A fee paid to end a lease settles its liability: financing.
 - Expenses by function: right-of-use depreciation is part of the depreciation total in the single note (83(a)(i)).
 - Subleases: space sublet to someone else earns a return individually and largely independently of the entity's
   other resources, like an investment property (53(c), B46(b)), so its rent, finance income and the gain or loss when it
@@ -26,7 +29,7 @@ from typing import Any
 EFFECTIVE = "2027-01-01"
 DEFAULTS: dict[str, Any] = {
     "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing", "fx": "financing", "sublease": "investing"},
-    "cashFlows": {"principal": "financing", "interest": "financing", "exempt": "operating"},
+    "cashFlows": {"principal": "financing", "interest": "financing", "exempt": "operating", "upfront": "investing", "endFee": "financing"},
 }
 CATEGORY = {"operating": "Operating category", "investing": "Investing category", "financing": "Financing category"}
 ACTIVITY = {"operating": "operating activities", "investing": "investing activities", "financing": "financing activities"}

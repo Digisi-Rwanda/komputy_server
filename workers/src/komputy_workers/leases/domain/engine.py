@@ -820,6 +820,25 @@ def put_on_balance(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     return past, [*out, *inputs[k + 1 :]]
 
 
+def paid_at_start(inputs: list[dict[str, Any]], day_count: str = "periodic") -> dict[str, Decimal]:
+    """Lease payments made on or before the start date, by month. They are in the right-of-use asset (IFRS 16.24(b)) and
+    never in the liability, so the schedule's payments leave them out; the total cash outflow (53(g)) needs them. Rent
+    entered as paid before the start has no date, so it counts in the month the lease starts. For an expensed lease put on
+    the balance sheet, only what is due that day: earlier rent was a payment of the expensed lease."""
+    inputs = put_on_balance(inputs)[1]
+    out: dict[str, Decimal] = {}
+    if not inputs:
+        return out
+    first = build_segments(inputs[:1], day_count)[0]  # its flows are without the part that repays a buyer's financing
+    for f in first.flows:
+        if f.amount and f.at <= first.start and (not first.moved or f.date >= first.start):
+            out[f.date[:7]] = out.get(f.date[:7], ZERO) + f.amount
+    before = ZERO if first.moved else D(first.terms.get("prepaidBeforeCommencement"))
+    if before:
+        out[month_key(first.start)] = out.get(month_key(first.start), ZERO) + before
+    return out
+
+
 def expensed_rows(start: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The months a lease was expensed, before it went onto the balance sheet: nothing on it."""
     out: list[dict[str, Any]] = []

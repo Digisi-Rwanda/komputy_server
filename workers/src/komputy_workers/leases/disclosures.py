@@ -129,9 +129,11 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
         liab["slbClosing"] += bal_at(rows, end, "slbClosing")
         sub["niOpening"] += bal_at(rows, before, "subleaseNetInvestment")
         sub["niClosing"] += bal_at(rows, end, "subleaseNetInvestment")
+        pl["upfront"] += sum((v for m, v in lz.get("upfront", {}).items() if start <= m <= end), D0)
         for r in rows:
             if not start <= r["month"] <= end:
                 continue
+            pl["endFee"] += _d(r.get("penalty"))
             c["additions"] += _d(r.get("rouAdditions"))
             # the asset passed on to a finance sublease, and what came back when one ended early
             sublet = _d(r.get("subleaseAdditions")) - _d(r.get("subleaseGain")) + _d(r.get("subleaseEndFee"))
@@ -244,13 +246,28 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     # Cash (53(g)).
     def cash(w: dict) -> list[Decimal]:
         pay, intr, exp, var = w["liab"]["payments"], w["liab"]["interest"], w["pl"]["exemptPaid"], w["pl"]["variable"]
-        return [pay - intr, intr, exp, var, pay + exp + var]
+        upfront, fee = w["pl"]["upfront"], w["pl"]["endFee"]  # in the asset (24(b)) and in the gain or loss, so never in the liability's payments
+        return [pay - intr, intr, upfront, fee, exp, var, pay + upfront + fee + exp + var]
     cn, cb = cash(now), cash(before)
-    cash_rows = [
-        _row("Principal portion of lease payments", cn[0], cb[0]), _row("Interest portion of lease payments", cn[1], cb[1]),
-        _row("Short-term and low-value lease payments", cn[2], cb[2]),
-        *([_row("Variable lease payments", cn[3], cb[3])] if cn[3] or cb[3] else []),
-        _row("Total cash outflow for leases", cn[4], cb[4], kind="total"),
+
+    def cash_table(act: dict[str, str] | None) -> list[dict]:
+        def lbl(text: str, flow: str) -> str:
+            return f"{text} ({ACTIVITY18[act[flow]]})" if act else text
+        return [
+            _row(lbl("Principal portion of lease payments", "principal"), cn[0], cb[0]), _row(lbl("Interest portion of lease payments", "interest"), cn[1], cb[1]),
+            *([_row(lbl("Lease payments made on or before the start date", "upfront"), cn[2], cb[2])] if cn[2] or cb[2] else []),
+            *([_row(lbl("Fees paid to end leases early", "endFee"), cn[3], cb[3])] if cn[3] or cb[3] else []),
+            _row(lbl("Short-term and low-value lease payments", "exempt"), cn[4], cb[4]),
+            *([_row(lbl("Variable lease payments", "exempt"), cn[5], cb[5])] if cn[5] or cb[5] else []),
+            _row("Total cash outflow for leases", cn[6], cb[6], kind="total"),
+        ]
+    cash_rows = cash_table(None)
+    acts = {**ifrs18.DEFAULTS["cashFlows"], **((x18 or {}).get("cashFlows") or {})}
+    if cn[2] or cb[2]:
+        warnings.append(f"Rent paid on or before a lease's start date is shown in {ACTIVITY18[acts['upfront']]}. IAS 7 doesn't say where it belongs and companies differ, so agree it with your auditor.")
+    extra_text = [
+        *([f"Lease payments made on or before the start date are part of the right-of-use asset, not the lease liability (IFRS 16.24(b)). They are presented in {ACTIVITY18[acts['upfront']]}."] if cn[2] or cb[2] else []),
+        *([f"Fees paid to end leases early settle the lease liability and are presented in {ACTIVITY18[acts['endFee']]}."] if cn[3] or cb[3] else []),
     ]
 
     # Maturity (58): undiscounted payments after the reporting date, reconciled to the liability.
@@ -337,21 +354,17 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     if applies18 and x18:
         pl_rows, pl_title, pl_refs = categorised(x18, classes, dn, db, now, before), "Lease amounts in profit or loss, by IFRS 18 category", "IFRS 16.53(a)-(f); IFRS 18.47, 52, 61, B54(c)"
         f = x18["cashFlows"]
-        cash_rows = [
-            _row(f"Principal portion of lease payments ({ACTIVITY18[f['principal']]})", cn[0], cb[0]), _row(f"Interest portion of lease payments ({ACTIVITY18[f['interest']]})", cn[1], cb[1]),
-            _row(f"Short-term and low-value lease payments ({ACTIVITY18[f['exempt']]})", cn[2], cb[2]),
-            *([_row(f"Variable lease payments ({ACTIVITY18[f['exempt']]})", cn[3], cb[3])] if cn[3] or cb[3] else []),
-            _row("Total cash outflow for leases", cn[4], cb[4], kind="total"),
-        ]
+        cash_rows = cash_table(acts)
         cash_text = [
             f"Principal is presented in {ACTIVITY18[f['principal']]} (IAS 7.17(e)). Interest paid is presented in {ACTIVITY18[f['interest']]} "
             + ("(IAS 7.34A)." if f["interest"] == "financing" else "(IAS 7.34B-34D, the company's main business being investing or financing customers).")
-            + f" Short-term and low-value lease payments are presented in {ACTIVITY18[f['exempt']]} (IFRS 16.50(c))."
+            + f" Short-term and low-value lease payments are presented in {ACTIVITY18[f['exempt']]} (IFRS 16.50(c)).",
+            *extra_text,
         ]
         pl_text = [f"Depreciation of right-of-use assets ({currency} {m2(sum(dn.values(), D0))}) is part of the depreciation total in the single note required if expenses are presented by function (IFRS 18.83(a)(i))."]
     else:
         pl_title, pl_refs, pl_text = "Amounts recognised in profit or loss", "IFRS 16.53(a)-(f)", []
-        cash_text = ["Principal is presented in financing activities. Short-term and low-value lease payments are presented in operating activities."]
+        cash_text = ["Principal is presented in financing activities. Short-term and low-value lease payments are presented in operating activities.", *extra_text]
 
     notes = [
         {"id": "policy", "title": "Leases: accounting policy", "refs": "IFRS 16.59-60" + ("" if applies18 or not x18 else "; IAS 8.30"), "text": policy, "tables": []},
@@ -403,7 +416,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.common import day_count
     from komputy_workers.leases.domain import sublease
-    from komputy_workers.leases.domain.engine import exempt_flows
+    from komputy_workers.leases.domain.engine import exempt_flows, paid_at_start
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
 
@@ -447,6 +460,9 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         .group_by(jl.c.lease_id, jb.c.period)
     )).all():
         variable[lid][month] += _d(amt)
+    from komputy_workers.leases.sme import SMES, framework_of
+
+    smes = await framework_of(conn, tenant_id) == SMES
     out = []
     dc: str | None = None
     for lz in (await conn.execute(select(lt).where(lt.c.tenant_id == tenant_id))).all():
@@ -507,6 +523,10 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 paid[f.date[:7]] += f.amount
             for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
                 paid[m] -= v
+        upfront: dict[str, Decimal] = {}
+        if not exempt and not smes:  # Section 20's notes have no total cash outflow
+            dc = dc or await day_count(conn, tenant_id)
+            upfront = paid_at_start(segment_inputs(vs), dc)
         rate = (last.rate or {}).get("value") if last.rate else None
         rows, currency, fx_from, closing = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None, Decimal(1)
         # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
@@ -534,6 +554,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                 else:
                     if was:
                         expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
+                    # rent paid before the first month with a rate is translated with the asset, at the starting month's rate
+                    at: dict[str, Decimal] = defaultdict(lambda: D0)
+                    for m, v in upfront.items():
+                        at[m if m in r_ or not rows else max(m, rows[0]["month"])] += v
+                    upfront = fx.expense_by_month(at, r_, key)
                     rows = fx.rows_from(fx.translate(b.journals or [], r_, key, lz.currency), rows, key, r_[key][0])
                     closing = r_[key][0]
                 currency, fx_from = functional, lz.currency
@@ -545,15 +570,13 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             sub_future = sublease_future(sub_rows or b.rows or [], subs, moved or (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "was": was, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
+            "exempt": exempt, "was": was, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future, "subIncome": sub_income, "subReceived": sub_received,
             "classification": getattr(b, "classification", None),
         })
-    from komputy_workers.leases.sme import SMES, framework_of
-
-    if await framework_of(conn, tenant_id) == SMES:
+    if smes:
         items = (await params(conn, "sme_disclosures", month_end(key))).get("items") or list(SME_ITEMS)
         return build_smes(out, key, int(entity.fy_start_month or 1) if entity else 1, entity.currency if entity else "USD", items, entity.name if entity else "")
     items = (await params(conn, "disclosures", month_end(key))).get("items") or list(ITEMS)
