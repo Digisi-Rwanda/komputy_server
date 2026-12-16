@@ -216,8 +216,14 @@ def is_exempt(v: Any) -> bool:
     return bool(v) and exemption_of(v.assessment) != "none"
 
 
+def moved_index(chain: list[Any]) -> int | None:
+    """Where an expensed lease went onto the balance sheet (IFRS 16.7), in its approved versions."""
+    return next((i for i in range(1, len(chain)) if is_exempt(chain[i - 1]) and not is_exempt(chain[i])), None)
+
+
 def segment_inputs(versions: list[Any]) -> list[dict[str, Any]]:
     out = []
+    moved = moved_index(versions)
     for i, v in enumerate(versions):
         out.append(
             {
@@ -227,6 +233,7 @@ def segment_inputs(versions: list[Any]) -> list[dict[str, Any]]:
                 "event": "initial" if i == 0 else v.event,
                 "scopeDecrease": str(v.scope_decrease) if v.scope_decrease is not None else None,
                 "terminationPenalty": str(v.termination_penalty) if v.termination_penalty is not None else None,
+                **({"capitalised": True} if i == moved else {}),
             }
         )
     return out
@@ -258,8 +265,9 @@ async def short_term_errors(conn: AsyncConnection, cd: str, ed: str, a: dict[str
 
 
 async def exempt_change_errors(conn: AsyncConnection, v: Any, eff: str) -> dict[str, str]:
-    """A change to an expensed lease. A modified or extended short-term lease is a new lease from that date (IFRS 16.7),
-    so it has to be short-term again, counted from then. An index-linked rent change was agreed at the start (no new
+    """A change to a lease that stays expensed. A modified or extended short-term lease is a new lease from that date
+    (IFRS 16.7), so it has to be short-term again, counted from then (events.capitalise moves one that isn't onto the
+    balance sheet). An index-linked rent change was agreed at the start (no new
     lease), and a low-value asset stays one whatever the term."""
     t = v.terms or {}
     if t.get("saleLeaseback"):
@@ -273,7 +281,7 @@ async def exempt_change_errors(conn: AsyncConnection, v: Any, eff: str) -> dict[
         errs = await short_term_errors(conn, eff, end, v.assessment or {})
         if errs:
             return {"endDate": (f"This change makes it a new lease from {eff} (IFRS 16.7), and it no longer qualifies to be expensed. "
-                                f"{errs['exemption']} End this lease early on {eff}, then add it as a normal lease starting that day.")}
+                                f"{errs['exemption']} Record the change on the lease's own page: Komputy then puts the lease on the balance sheet from that day.")}
     return {}
 
 
@@ -415,6 +423,9 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
     else:
         ch = chain_of(vs)
         prev = ch[-1] if ch else None
+        if prev is not None and is_exempt(prev) and not exempt and "rate" in e:
+            e["rate"] = (f"This change puts the lease on the balance sheet, and there is no company discount rate for {lease.currency} over the time left. "
+                         "Enter the rate here, or add it to the company rates in Settings.")
         eff = v.effective_date.isoformat() if v.effective_date else ""
         if not eff:
             e["effectiveDate"] = "Effective date is required."
@@ -429,6 +440,7 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["reason"] = "Describe the change."
         if exempt and v.event not in ("sublease", "sublease_end"):
             e.update(await exempt_change_errors(conn, v, eff))
-        if v.scope_decrease is not None and not (0 < v.scope_decrease < 1):
+        # a finance sublease can take the whole asset off the books; giving all of the space back is a termination instead
+        if v.scope_decrease is not None and not (0 < v.scope_decrease < 1 or (v.event == "sublease" and v.scope_decrease == 1)):
             e["scopeDecrease"] = "Enter a share between 0% and 100%."
     return e

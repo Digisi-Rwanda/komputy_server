@@ -231,6 +231,7 @@ class Segment:
     incentives: Decimal = ZERO
     restoration_pv: Decimal = ZERO
     slb: Any = None  # domain.slb.SaleLeaseback on segment 0 of a sale and leaseback
+    moved: bool = False  # segment 0 of a lease that was expensed until then (put_on_balance)
     _idx: tuple[list[Point], list[Decimal]] | None = field(default=None, repr=False)
 
     def to_json(self) -> dict[str, Any]:
@@ -250,6 +251,7 @@ class Segment:
             "gainLoss": s2(self.gain_loss),
             "penalty": s2(self.penalty),
             **({"slb": self.slb.to_json()} if self.slb is not None else {}),
+            **({"moved": True, "carried": s2(self.prepaid)} if self.moved else {}),
         }
 
 
@@ -288,7 +290,7 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
 
     if not inputs:
         return []
-    comm = inputs[0]["terms"]["commencementDate"]
+    comm = inputs[0]["start"] if inputs[0].get("moved") else inputs[0]["terms"]["commencementDate"]
     out: list[Segment] = []
     with localcontext(CTX):
         for i, inp in enumerate(inputs):
@@ -326,6 +328,7 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 seg.idc = D(t.get("initialDirectCosts"))
                 seg.incentives = D(t.get("incentivesReceived"))
                 seg.R0 = seg.L0 + seg.prepaid - seg.incentives + seg.idc + seg.restoration_pv
+                seg.moved = bool(inp.get("moved"))
                 if sale is not None:  # 100(a): the retained share of the carrying amount; 103: no right-of-use asset
                     seg.slb = sale
                     seg.R0 = sale.rou + seg.idc + seg.restoration_pv if sale.is_sale else ZERO
@@ -625,9 +628,11 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
             for acc, dr, cr in lines:
                 if dr == 0 and cr == 0:
                     continue
+                if cr < 0:  # an expensed lease moved here with rent used but not yet paid: what was owed for it goes
+                    dr, cr = -cr, ZERO
                 out.append(
                     {
-                        **base("initial", "Initial recognition"),
+                        **base("initial", "Put on the balance sheet (IFRS 16.7)" if s0.moved else "Initial recognition"),
                         "account": acc,
                         "debit": s2(dr),
                         "credit": s2(cr),
@@ -781,16 +786,49 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
     return out, cum
 
 
-def exempt_chain_expense(segs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The journals of an expensed lease with its changes (see exempt_walk); one without changes is exempt_expense."""
-    if len(segs) == 1:
+def exempt_chain_expense(segs: list[dict[str, Any]], until: str | None = None) -> list[dict[str, Any]]:
+    """The journals of an expensed lease with its changes (see exempt_walk), up to `until`; one without changes is
+    exempt_expense."""
+    if len(segs) == 1 and until is None:
         return exempt_expense(segs[0]["terms"])
     out: list[dict[str, Any]] = []
     prev = ZERO
-    for mk, memo, cum in exempt_walk(segs)[0]:
+    for mk, memo, cum in exempt_walk(segs, until)[0]:
         base = {"month": mk, "date": add_days(f"{next_month_key(mk)}-01", -1), "kind": "expense", "memo": memo}
         _pair(out, base, "lease_expense", "cash_payable", r2(cum) - r2(prev))
         prev = cum
+    return out
+
+
+def put_on_balance(inputs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """An expensed lease that stops qualifying: (the inputs while it was expensed, the inputs from then on).
+
+    It is a new lease from that date (IFRS 16.7), recognised at the present value of the payments still to be made (26).
+    The asset is that liability plus the rent paid so far that isn't expensed yet (24(b)), or less the rent expensed but
+    not paid yet. What is already expensed stays. Costs, incentives and prepayments from the first start belonged to the
+    expensed lease. A sublease that makes a low-value lease stop qualifying (B7) starts the same day, on the new asset."""
+    k = next((i for i, x in enumerate(inputs) if x.get("capitalised")), None)
+    if not k:
+        return [], inputs
+    past, here = inputs[:k], inputs[k]
+    done = r2(exempt_walk(past, here["start"])[1])
+    terms = {**here["terms"], "prepaidBeforeCommencement": str(-done), "initialDirectCosts": "0", "incentivesReceived": "0"}
+    out = [{**here, "event": "initial", "terms": terms, "moved": True, "scopeDecrease": None}]
+    if here["event"] == "sublease":
+        out[0]["terms"] = {**terms, "subleases": here["terms"]["subleases"][:-1]}
+        out.append({**here, "capitalised": False})
+    return past, [*out, *inputs[k + 1 :]]
+
+
+def expensed_rows(start: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The months a lease was expensed, before it went onto the balance sheet: nothing on it."""
+    out: list[dict[str, Any]] = []
+    mk = month_key(start)
+    while rows and mk < rows[0]["month"]:
+        nmk = next_month_key(mk)
+        zero = dict.fromkeys(("liabOpening", "liabClosing", "rouOpening", "rouClosing", *COLUMNS), "0.00")
+        out.append({"month": mk, "periodEnd": add_days(f"{nmk}-01", -1), "segment": 0, "hasEvent": False, **zero})
+        mk = nmk
     return out
 
 
@@ -905,8 +943,11 @@ class Computation:
 
 
 def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Computation:
+    past, inputs = put_on_balance(inputs)
     segs = build_segments(inputs, day_count)
     rows = build_schedule(segs, day_count)
+    if past:
+        rows = [*expensed_rows(past[0]["start"], rows), *rows]
     if segs and segs[0].slb is not None and rows:
         from komputy_workers.leases.domain import slb
 
@@ -914,6 +955,8 @@ def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Comput
         lines = slb.initial_lines(s0.slb, s0.start, D(rows[0]["additions"]), D(rows[0]["rouAdditions"]), s0.prepaid, s0.idc, s0.restoration_pv)
         slb.schedule(s0.slb, rows, s0.start, day_count, lines[-1][2] - lines[-1][1])
     journals = build_journals(rows, segs)
+    if past:
+        journals = [*exempt_chain_expense(past, inputs[0]["start"]), *journals]
     if segs and segs[-1].terms.get("subleases"):
         from komputy_workers.leases.domain import sublease
 

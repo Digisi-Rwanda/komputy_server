@@ -103,13 +103,15 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
     sub: dict[str, Decimal] = defaultdict(lambda: D0)
     for lz in leases:
         pl["variable"] += sum((v for m, v in lz.get("variable", {}).items() if start <= m <= end), D0)  # 53(e), any lease
-        if lz["exempt"]:
+        kind = lz["exempt"] or lz.get("was")  # "was": expensed until it went onto the balance sheet (IFRS 16.7)
+        if kind:
             for m, amt in lz["expense"].items():
                 if start <= m <= end:
-                    pl[lz["exempt"]] += amt  # short_term | low_value (IFRS 16 exemptions) | operating (IFRS for SMEs)
+                    pl[kind] += amt  # short_term | low_value (IFRS 16 exemptions) | operating (IFRS for SMEs)
+            pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
+        if lz["exempt"]:
             pl["slbGain"] += sum((g for m, g in lz.get("slbGain", {}).items() if start <= m <= end), D0)  # an operating (SMEs) or exempt leaseback
             pl["slbInterest"] += sum((g for m, g in lz.get("slbInterest", {}).items() if start <= m <= end), D0)
-            pl["exemptPaid"] += sum((amt for m, amt in lz.get("paid", {}).items() if start <= m <= end), D0)
             # an operating sublease of a short-term lease (B58(a)): its income and the rent received
             sub["subleaseIncome"] += sum((v for m, v in lz.get("subIncome", {}).items() if start <= m <= end), D0)
             sub["subleaseOperatingReceipts"] += sum((v for m, v in lz.get("subReceived", {}).items() if start <= m <= end), D0)
@@ -278,6 +280,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     nl_classes = [label(c) for c in policies.get("separateNonLeaseClasses") or []]
     n_short = sum(1 for lz in leases if lz["exempt"] == "short_term")
     n_low = sum(1 for lz in leases if lz["exempt"] == "low_value")
+    used_short, used_low = (n or sum(1 for lz in leases if lz.get("was") == k) for n, k in ((n_short, "short_term"), (n_low, "low_value")))
     with_options = [lz for lz in cap if any(o.get("kind") != "purchase" for o in lz["options"])]
     uncertain = [lz for lz in with_options if any(o.get("kind") != "purchase" and not o.get("reasonablyCertain") for o in lz["options"])]
     indexed = [lz for lz in cap if lz["indexLinked"]]
@@ -294,10 +297,14 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         "When payments change with an index such as CPI, the liability is remeasured at the original discount rate when the change takes effect. "
         "A change in the lease term, or a change agreed with the lessor that is not a separate lease, is remeasured at a revised discount rate.",
         f"{who} "
-        + ("does not recognise leases of 12 months or less" + (f" of {', '.join(st_classes).lower()}" if st_classes else "") if n_short or st_classes else "does not use the short-term lease exemption")
+        + ("does not recognise leases of 12 months or less" + (f" of {', '.join(st_classes).lower()}" if st_classes else "") if used_short or st_classes else "does not use the short-term lease exemption")
         + ", and "
-        + ("does not recognise leases of low-value assets" if policies.get("lowValueElection") or n_low else "does not use the low-value exemption")
-        + (". Payments on leases it does not recognise are expensed on a straight-line basis." if n_short or n_low or st_classes or policies.get("lowValueElection") else "."),
+        + ("does not recognise leases of low-value assets" if policies.get("lowValueElection") or used_low else "does not use the low-value exemption")
+        + (". Payments on leases it does not recognise are expensed on a straight-line basis." if used_short or used_low or st_classes or policies.get("lowValueElection") else "."),
+        *[f"{lz['code']} {lz['name']} was expensed as a {'short-term' if lz['was'] == 'short_term' else 'low-value'} lease until {lz['moved']}, when it stopped qualifying. "
+          "From that date it is a new lease on the balance sheet: the liability is the present value of the payments still to be made, and the asset "
+          "also takes in rent paid but not yet expensed, or is reduced by rent expensed but not yet paid (IFRS 16.7, 24 and 26)."
+          for lz in leases if lz.get("was") and lz["moved"] >= f"{prior_from}-01"],
         ("Services in the rent are separated from the lease payments for " + ", ".join(nl_classes).lower() + "; for other assets they are treated as part of the lease."
          if nl_classes else "Services included in the rent are not separated: each lease and its services are treated as one lease component."),
     ]
@@ -416,7 +423,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         versions[v.lease_id].append(v)
     indexed_versions = set((await conn.execute(select(pt.c.version_id).where(pt.c.tenant_id == tenant_id, pt.c.kind == "index_linked"))).scalars())
     from komputy_workers.leases import fx
-    from komputy_workers.leases.common import exemption_of, in_force, segment_inputs, setup_versions
+    from komputy_workers.leases.common import exemption_of, in_force, moved_index, segment_inputs, setup_versions
 
     functional = entity.currency if entity else ""
     fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
@@ -451,6 +458,12 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         treatment = getattr(b, "treatment", None) or ("expensed" if b.exempt else "capitalised")
         ex = exemption_of(a)
         exempt = ("operating" if treatment.startswith("operating") else ex if ex != "none" else "short_term") if b.exempt else None
+        # an expensed lease that went onto the balance sheet: still expensed in the notes of a period that ended before then
+        mi = None if b.exempt else moved_index(vs)
+        moved = vs[mi].effective_date.isoformat() if mi else ""
+        was = ex if mi else None
+        if was and moved > month_end(key):
+            exempt, was = was, None
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
         slb_gain: dict[str, Decimal] = defaultdict(lambda: D0)
         slb_int: dict[str, Decimal] = defaultdict(lambda: D0)
@@ -482,6 +495,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                     elif j.get("account") == "slb_financing" and j.get("kind") == "initial":  # repaid on the day of sale
                         fin_paid[j["month"]] += _d(s_x.get("financing")) - _d(j.get("credit"))
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
+        if was:
+            expense = exempt_lines(b.journals or [])[0]
+            for f in exempt_flows(segment_inputs(vs[:mi])):
+                if f.date < moved:  # rent due on the day itself is a payment of the lease on the balance sheet
+                    paid[f.date[:7]] += f.amount
         if exempt:
             # as agreed at the period end: a change that takes effect later isn't a commitment yet (55)
             agreed = [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
@@ -514,6 +532,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                             if j["account"] == "slb_gain":
                                 slb_gain[j["month"]] += _d(j["credit"]) - _d(j["debit"])
                 else:
+                    if was:
+                        expense, paid = fx.expense_by_month(dict(expense), r_, key), fx.expense_by_month(dict(paid), r_, key)
                     rows = fx.rows_from(fx.translate(b.journals or [], r_, key, lz.currency), rows, key, r_[key][0])
                     closing = r_[key][0]
                 currency, fx_from = functional, lz.currency
@@ -522,10 +542,10 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         sub_future: list[tuple[str, Decimal, Decimal, Decimal]] = []
         if subs:
             dc = dc or await day_count(conn, tenant_id)
-            sub_future = sublease_future(sub_rows or b.rows or [], subs, (first.terms or {}).get("commencementDate") or "", dc, key, closing)
+            sub_future = sublease_future(sub_rows or b.rows or [], subs, moved or (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
+            "exempt": exempt, "was": was, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future, "subIncome": sub_income, "subReceived": sub_received,

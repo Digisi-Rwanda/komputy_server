@@ -88,7 +88,7 @@ def errors(vs, eff, monkeypatch):
 def test_the_twelve_months_count_again_from_the_change(monkeypatch):
     assert errors(change("term", "2026-10-01", newEndDate="2027-09-30"), "2026-10-01", monkeypatch) == {}
     e = errors(change("term", "2026-10-01", newEndDate="2027-12-31"), "2026-10-01", monkeypatch)
-    assert "16.7" in e["endDate"] and "End this lease early on 2026-10-01" in e["endDate"]
+    assert "16.7" in e["endDate"] and "on the balance sheet from that day" in e["endDate"]
     assert errors(change("index", "2026-10-01", newAmount="1100"), "2026-10-01", monkeypatch) == {}
     # a low-value asset has no limit on its term
     assert errors(change("term", "2026-10-01", exemption="low_value", newEndDate="2029-12-31"), "2026-10-01", monkeypatch) == {}

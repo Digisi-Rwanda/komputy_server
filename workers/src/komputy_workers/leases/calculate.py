@@ -32,7 +32,7 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
         raise invalid("Nothing approved to book.")
     inputs = segment_inputs(chain)
     fw = await sme.framework_of(conn, lease.tenant_id)
-    exempt = is_exempt(chain[0])
+    exempt = is_exempt(chain[-1])  # one that stopped qualifying has both: expensed until then, on the balance sheet after
     treatment, classification = ("expensed" if exempt else "capitalised"), None
     if fw == sme.SMES:  # IFRS for SMEs Section 20: finance or operating
         row = await sme.decision_of(conn, lease.tenant_id, lease.id)

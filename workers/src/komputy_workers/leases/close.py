@@ -10,7 +10,16 @@ from sqlalchemy import select
 
 from komputy_workers.contracts import LeasesGenerateJournalsPayload
 from komputy_workers.leases import fx
-from komputy_workers.leases.common import checksum, entity_of, in_force, invalid, new_id, now, setup_versions
+from komputy_workers.leases.common import (
+    checksum,
+    entity_of,
+    in_force,
+    invalid,
+    moved_index,
+    new_id,
+    now,
+    setup_versions,
+)
 from komputy_workers.leases.domain.dates import month_end
 from komputy_workers.leases.domain.engine import build_cash_flows
 from komputy_workers.runtime.db import metadata, table, tenant_tx
@@ -145,18 +154,17 @@ async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: st
     ).all():
         if lease.exempt:
             continue
-        last = (
-            await conn.execute(
-                select(vt).where(vt.c.lease_id == lease.id, vt.c.status == "approved").order_by(vt.c.n.desc()).limit(1)
-            )
-        ).first()
+        chain = list((await conn.execute(select(vt).where(vt.c.lease_id == lease.id, vt.c.status == "approved").order_by(vt.c.n))).all())
+        last = chain[-1] if chain else None
         if last is None or last.event == "termination":
             continue
+        moved = moved_index(chain)  # expensed until then: its rent wasn't matched, like any expensed lease's
+        since = chain[moved].effective_date.isoformat() if moved else ""
         c = currency_of.get(lease.id)
         foreign = bool(c and functional and c != functional)
         avg = (rates.get(c, {}).get(period) or (None, None))[1] if foreign else None
         for i, f in enumerate(build_cash_flows(last.terms)):
-            if start <= f.date <= end and f.amount:
+            if start <= f.date <= end and f.date >= since and f.amount:
                 fx_cols = {"currency": c, "expected_functional": (f.amount * avg).quantize(Decimal("0.01")) if avg else None} if foreign else {}
                 await conn.execute(
                     pt.insert().values(

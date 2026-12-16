@@ -239,6 +239,13 @@
       "when": 1797349567043,
       "tag": "0033_sublease_rule_v3",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797406205069,
+      "tag": "0034_move_onto_balance_sheet_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -333,8 +333,9 @@ export class LeasesRegisterService {
         status = registerStatus(lv.map(vlike), now);
       const b = books.get(l.id),
         first = ch[0] ?? lv[0];
-      const exempt = isExempt(first)
-        ? String((first!.assessment as Record<string, unknown>).exemption)
+      // the version in force: an expensed lease that stopped qualifying is on the balance sheet (IFRS 16.7)
+      const exempt = isExempt(cur)
+        ? String((cur!.assessment as Record<string, unknown>).exemption)
         : null;
       const terms = (cur?.terms ?? {}) as Record<string, string>;
       return {
@@ -576,7 +577,7 @@ export class LeasesRegisterService {
       signatureDate: l.signatureDate ? String(l.signatureDate) : null,
       contractEndDate: l.contractEndDate ? String(l.contractEndDate) : null,
       status: registerStatus(vs.map(vlike), today()),
-      exempt: isExempt(chainOf(vs)[0] ?? vs[0]),
+      exempt: isExempt(chainOf(vs).at(-1) ?? vs[0]),
       versions: vs.map((v) => serVersion(v, names)),
       docs: docs.map(serDoc),
       wizardStep: l.wizardStep,
@@ -1095,7 +1096,7 @@ export class LeasesRegisterService {
       const now = today();
       return ls.flatMap((l) => {
         const lv = byLease.get(l.id) ?? [], ch = chainOf(lv), last = ch[ch.length - 1];
-        if (!last || isExempt(ch[0])) return [];
+        if (!last || isExempt(last)) return [];
         const terms = (last.terms ?? {}) as { endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
         if (last.event === "termination" || (terms.endDate && terms.endDate < now) || !terms.paymentRule?.amount) return [];
         const ids = new Set(lv.map((v) => v.id)), line = lines.find((x) => ids.has(x.versionId));
