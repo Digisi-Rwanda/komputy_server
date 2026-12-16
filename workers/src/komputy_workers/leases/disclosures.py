@@ -385,6 +385,9 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     slb_note = sale_leaseback_note(leases, prior_from, end_date, currency)
     if slb_note:
         notes.insert(4, slb_note)
+    from_smes = [f"{lz['code']} ({s['sublessee']})" for lz in leases for s in (lz.get("subleases") or []) if s.get("framework") == "SMES"]
+    if from_smes:
+        warnings.append(f"Recorded while the company was on IFRS for SMEs, so never classified under IFRS 16.B58: the sublease of {', '.join(from_smes)}. Check whether each is a finance or an operating lease.")
     sub_note = sublease_note(leases, now, before, cols, key, end_date, currency, applies18 and x18 is not None and x18["categories"].get("sublease", "investing"))
     if sub_note:
         notes.insert(notes.index(next(n for n in notes if n["id"] == "maturity")) + 1, sub_note)
@@ -460,7 +463,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         .group_by(jl.c.lease_id, jb.c.period)
     )).all():
         variable[lid][month] += _d(amt)
-    from komputy_workers.leases.sme import SMES, framework_of
+    from komputy_workers.leases.sme import SMES, framework_of, let_out
 
     smes = await framework_of(conn, tenant_id) == SMES
     out = []
@@ -532,7 +535,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
         # and one that ended early after it was still running then
         subs = [s if not s.get("ended") or s["ended"] <= month_end(key) else {k: v for k, v in s.items() if k not in ("ended", "endFee")}
-                for s in (last.terms or {}).get("subleases") or [] if s["start"] <= month_end(key)]
+                for s in ((let_out(last.terms or {}) if smes else last.terms) or {}).get("subleases") or [] if s["start"] <= month_end(key)]
         sub_rows = sublease.exempt_books({**(last.terms or {}), "subleases": subs})[0] if subs and exempt else []
         sub_income = {r["month"]: _d(r["subleaseIncome"]) for r in sub_rows}
         sub_received = {r["month"]: _d(r["subleaseOperatingReceipts"]) for r in sub_rows}
@@ -595,6 +598,7 @@ SME_ITEMS: dict[str, tuple[str, str, str]] = {
     "sme_operating_expense": ("Operating lease payments recognised as an expense", "20.16(b)", "pl"),
     "sme_description": ("General description of significant leasing arrangements", "20.13(c), 20.16(c)", "description"),
     "sme_sale_leaseback": ("Sale and leaseback: terms of the transactions", "20.35", "slb"),
+    "sme_subleases": ("Space sublet to others: rent still to be received", "20.30", "subleases"),
 }
 SME_BANDS = [("Not later than one year", 12), ("Later than one year and not later than five years", 60), ("Later than five years", 10**6)]
 
@@ -651,6 +655,7 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         _row("Depreciation of assets held under finance leases", dep(now), dep(before)),
         _row("Finance charges on finance leases", now["liab"]["interest"], before["liab"]["interest"]),
         _row("Contingent rents recognised as an expense", now["pl"]["contingent"], before["pl"]["contingent"]),
+        *([_row("Income from space sublet to others", -now["sub"]["subleaseIncome"], -before["sub"]["subleaseIncome"])] if now["sub"]["subleaseIncome"] or before["sub"]["subleaseIncome"] else []),
         *([_row("Gain (-) or loss on sale and leaseback", -now["pl"]["slbGain"], -before["pl"]["slbGain"])] if now["pl"]["slbGain"] or before["pl"]["slbGain"] else []),
     ]}
 
@@ -689,11 +694,18 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
     slb_note = sme_slb_note(leases, prior_from, end_date, currency)
     if slb_note:
         notes.append(slb_note)
+    sub_note = sme_sublease_note(leases, key, end_date)
+    if sub_note:
+        notes.append(sub_note)
+        policy.append("Space sublet to others is accounted for as operating leases: the rent is recognised as income on a straight-line basis over the term of the sublease.")
     have = {n["id"] for n in notes}
     checklist = []
     for it in items:
         if it == "sme_sale_leaseback" and not slb_note:
             checklist.append({"item": it, "label": SME_ITEMS[it][0], "refs": "IFRS for SMEs 20.35", "status": "included", "note": "No sale and leaseback in either year"})
+            continue
+        if it == "sme_subleases" and not sub_note:
+            checklist.append({"item": it, "label": SME_ITEMS[it][0], "refs": "IFRS for SMEs 20.30", "status": "included", "note": "Nothing is sublet"})
             continue
         lbl, ref, where = SME_ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
         checklist.append({"item": it, "label": lbl, "refs": f"IFRS for SMEs {ref}" if ref else "", "status": "included" if where in have else "manual",
@@ -705,6 +717,24 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
 
 
 ACTIVITY18 = ifrs18.ACTIVITY
+
+
+def sme_sublease_note(leases: list[dict], key: str, end_date: str) -> dict | None:
+    """The company as lessor of space it sublets on operating leases: the rent still to come, in bands, and a description
+    of each (20.30; 20.13(c) and 20.16(c) ask for the description of subleases)."""
+    subs = [(lz, s) for lz in leases for s in (lz.get("subleases") or [])]
+    if not subs:
+        return None
+    bands = {b: D0 for b, _ in SME_BANDS}
+    for lz in leases:
+        for m, _, rent, _ in lz.get("subFuture") or []:
+            bands[next(b for b, lim in SME_BANDS if months_apart(key, m) <= lim)] += rent
+    text = [f"{lz['code']} {lz['name']}: {'all' if _d(s.get('share') or '1') == 1 else f'{_d(s.get("share")) * 100:.0f}%'} of the space {'was' if s.get('ended') else 'is'} sublet to {s['sublessee']} "
+            f"from {s['start']} to {s['endDate']} under an operating lease"
+            + (f", rising {_d(s.get('escalationPct')).normalize():f}% a year" if _d(s.get("escalationPct")) else "") + "."
+            + (f" It ended early on {s['ended']}." if s.get("ended") else "") for lz, s in subs]
+    return {"id": "subleases", "title": "Space sublet to others", "refs": "IFRS for SMEs 20.25, 20.30", "text": text, "tables": [
+        {"title": "Rent still to be received", "columns": ["", f"At {end_date}"], "rows": [*[_row(b, v) for b, v in bands.items()], _row("Total", sum(bands.values(), D0), kind="total")]}]}
 
 
 def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -> dict | None:

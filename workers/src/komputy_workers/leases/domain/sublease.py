@@ -201,15 +201,16 @@ SHORT_TERM_BASIS = ("The head lease is short-term and expensed under the exempti
                     "(IFRS 16 B58(a)).")
 
 
-def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal, short_term: bool = False) -> dict[str, Any]:
-    """The sublease as it is stored on the head lease's terms. Under a short-term head lease it is operating (B58(a))."""
+def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal, operating: str = "") -> dict[str, Any]:
+    """The sublease as it is stored on the head lease's terms. `operating` is why it can only be an operating one: a
+    short-term head lease (B58(a)), or IFRS for SMEs."""
     rou_end = add_days(head.get("usefulLifeEnd") or head["endDate"], 1)
-    suggested, basis = ("operating", SHORT_TERM_BASIS) if short_term else classify(effective, s["endDate"], rou_end, major_part_pct)
-    chosen = suggested if short_term else s.get("classification") or suggested
+    suggested, basis = ("operating", operating) if operating else classify(effective, s["endDate"], rou_end, major_part_pct)
+    chosen = suggested if operating else s.get("classification") or suggested
     return {
         "start": effective, "endDate": s["endDate"], "sublessee": s["sublessee"].strip(), "amount": str(s["amount"]),
         "frequency": s["frequency"], "timing": s["timing"], "share": str(s.get("share") or "1"),
-        "escalationPct": str(D(s.get("escalationPct") or "0")), "fixed": short_term,
+        "escalationPct": str(D(s.get("escalationPct") or "0")), "fixed": bool(operating),
         "classification": chosen, "suggested": suggested, "basis": basis,
         "override": (s.get("classificationReason") or "").strip() if chosen != suggested else "", "rate": rate,
     }

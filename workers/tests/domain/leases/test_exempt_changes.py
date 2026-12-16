@@ -101,7 +101,7 @@ def test_a_changed_expensed_lease_has_no_rate_or_space_to_remeasure():
 
 
 def test_an_smes_operating_lease_stops_when_it_ends_early():
-    ended = {"start": "2026-09-01", "terms": TERMS, "event": "termination", "terminationPenalty": "0"}
+    segs = [{"start": "2026-01-01", "terms": TERMS, "event": "initial"}, {"start": "2026-09-01", "terms": TERMS, "event": "termination", "terminationPenalty": "0"}]
     for as_paid in (False, True):
-        m = monthly(sme.operating_journals(TERMS, as_paid, ended))
+        m = monthly(sme.operating_journals(segs, as_paid))
         assert sum(m.values()) == Decimal("8000.00") and max(m) <= "2026-09"

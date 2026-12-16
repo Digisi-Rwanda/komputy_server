@@ -330,6 +330,13 @@ async def low_value_errors(conn: AsyncConnection, tenant_id: str, cd: str, asset
     return {"exemption": msg} if msg else {}
 
 
+async def smes(conn: AsyncConnection, tenant_id: str) -> bool:
+    """IFRS for SMEs has no short-term exemption, so its 12 months don't limit a change."""
+    from komputy_workers.leases.sme import SMES, framework_of
+
+    return await framework_of(conn, tenant_id) == SMES
+
+
 async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[Any]) -> dict[str, str]:
     """S:461-540, same keys and messages as the web wizard."""
     e: dict[str, str] = {}
@@ -438,7 +445,7 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
                 e["effectiveDate"] = "Must be within the lease term."
         if not (v.reason or "").strip():
             e["reason"] = "Describe the change."
-        if exempt and v.event not in ("sublease", "sublease_end"):
+        if exempt and v.event not in ("sublease", "sublease_end") and not await smes(conn, lease.tenant_id):
             e.update(await exempt_change_errors(conn, v, eff))
         # a finance sublease can take the whole asset off the books; giving all of the space back is a termination instead
         if v.scope_decrease is not None and not (0 < v.scope_decrease < 1 or (v.event == "sublease" and v.scope_decrease == 1)):

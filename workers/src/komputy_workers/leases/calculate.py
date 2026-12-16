@@ -18,7 +18,7 @@ from komputy_workers.leases.common import (
     validate_version,
 )
 from komputy_workers.leases.domain import slb, sublease
-from komputy_workers.leases.domain.engine import ENGINE_VERSION, D, compute, exempt_chain_expense
+from komputy_workers.leases.domain.engine import ENGINE_VERSION, SUBLEASE_EVENTS, D, compute, exempt_chain_expense
 from komputy_workers.runtime.db import table, tenant_tx
 from komputy_workers.runtime.errors import UserFacingError
 from komputy_workers.runtime.registry import JobContext, job
@@ -127,14 +127,15 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
                 comp = {"rows": [], "journals": js, "segments": [{"slb": sl.to_json()}]}
             return {"errors": {}, "liability": "0.00", "rou": "0.00", "checksOk": True, "rows": 0, "computation": comp}
         versions = [v] if v.event == "initial" else [*chain_of(vs), v]
+        # 20.11: an index change is contingent rent; a sublease leaves the lease as it was
+        unchanged = fw == sme.SMES and v.event in ("index", *SUBLEASE_EVENTS)
         try:
-            inputs = segment_inputs(versions)
-            c = compute(sme.without_slb(inputs) if fw == sme.SMES else inputs, dc)  # Section 20: the leaseback is any lease
+            c = compute(sme.with_change(versions[:-1], v) if fw == sme.SMES else segment_inputs(versions), dc)  # Section 20: the leaseback is any lease
         except (KeyError, ValueError, ArithmeticError) as e:  # malformed terms the validator lets through
             raise UserFacingError("LEASE_INVALID", f"The schedule can't be calculated: {e}") from e
         seg = c.segments[-1]
         liab, rou = seg.L0.quantize(C), seg.R0.quantize(C)
-        if fw == sme.SMES and v.event == "index":  # 20.11: contingent rent, the liability doesn't change
+        if unchanged:
             liab, rou = seg.liab_before.quantize(C), seg.rou_before.quantize(C)
         await conn.execute(
             vt.update()

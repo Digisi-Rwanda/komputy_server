@@ -1080,7 +1080,7 @@ export class LeasesRegisterService {
 
   // ─── Inflation (CPI) update across leases ──────────────────────────────────
 
-  /** Active, capitalised leases with their rent steps and, where intake recorded it, the index and base they follow. */
+  /** Active leases, on the balance sheet or expensed, with their rent steps and, where intake recorded it, the index and base they follow. */
   cpiLeases(u: SessionUser) {
     const t = tid(u);
     return this.tx.run(async (tx) => {
@@ -1096,8 +1096,8 @@ export class LeasesRegisterService {
       const now = today();
       return ls.flatMap((l) => {
         const lv = byLease.get(l.id) ?? [], ch = chainOf(lv), last = ch[ch.length - 1];
-        if (!last || isExempt(last)) return [];
-        const terms = (last.terms ?? {}) as { endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
+        const terms = (last?.terms ?? {}) as { saleLeaseback?: unknown; endDate?: string; paymentRule?: { amount?: string; frequency?: string; amountSteps?: { from: string; amount: string }[] } };
+        if (!last || (isExempt(last) && terms.saleLeaseback)) return []; // changes to an expensed leaseback aren't built
         if (last.event === "termination" || (terms.endDate && terms.endDate < now) || !terms.paymentRule?.amount) return [];
         const ids = new Set(lv.map((v) => v.id)), line = lines.find((x) => ids.has(x.versionId));
         const updates = ch.filter((v) => v.event === "index");

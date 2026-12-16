@@ -26,9 +26,10 @@ from komputy_workers.runtime.db import tenant_tx
 from komputy_workers.runtime.registry import JobContext, job
 
 
-def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, exemption: str = "none") -> tuple[Any, dict[str, str]]:
+def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, exemption: str = "none", smes_basis: str | None = None) -> tuple[Any, dict[str, str]]:
     """S:734-772. Returns (unsaved version, field errors). A sublease (B58) is added to the terms with its classification;
-    `exemption` is the head lease's (none | short_term | low_value)."""
+    `exemption` is the head lease's (none | short_term | low_value), or "operating" for an SME's operating lease, which has
+    nothing on the balance sheet either. `smes_basis`: why a sublease is an operating lease under IFRS for SMEs."""
     last = chain_of(vs)[-1]
     terms = copy.deepcopy(last.terms)
     eff = ev.get("effectiveDate") or ""
@@ -40,7 +41,7 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         if exemption == "low_value":
             return None, {"event": ("A lease of a low-value asset that you sublet, or expect to sublet, doesn't qualify for the "
                                     "low-value exemption (IFRS 16 B7).")}
-        if exemption != "none" and terms.get("saleLeaseback"):
+        if exemption == "short_term" and terms.get("saleLeaseback"):
             return None, {"event": "Subleases of an expensed leaseback aren't built yet. Record this one outside Komputy for now."}
         short_term = exemption == "short_term"
         errs = sublease.errors(s, eff, terms, subs)
@@ -49,8 +50,10 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         if errs:
             return None, errs
         rate = (last.rate or {}).get("value") or "0"  # 68: the head lease's discount rate
-        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct), short_term)
-        frac = None if short_term else sublease.rou_fraction(rec, subs)
+        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct), smes_basis or (sublease.SHORT_TERM_BASIS if short_term else ""))
+        if smes_basis:
+            rec["framework"] = sme.SMES
+        frac = None if rec["classification"] == "operating" else sublease.rou_fraction(rec, subs)
         terms["subleases"] = [*subs, rec]
         return version_ns(
             n=len(vs) + 1, event="sublease", effective_date=date.fromisoformat(eff),
@@ -165,10 +168,8 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
             return {**empty, "errors": {"event": "This lease isn't approved yet. Edit the draft instead."}}
         if ch[-1].event == "termination":
             return {**empty, "errors": {"event": "This lease has already ended."}}
-        if exemption != "none" and (payload.event or {}).get("event") != "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
-            return {**empty, "errors": {"event": "Changes to a lease entered as short-term or low-value aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
-        if (payload.event or {}).get("event") == "sublease" and await sme.framework_of(conn, payload.tenantId) == sme.SMES:
-            return {**empty, "errors": {"event": "Subleases aren't built for IFRS for SMEs yet. Record this one outside Komputy for now."}}
+        if await sme.framework_of(conn, payload.tenantId) == sme.SMES:
+            return await smes_preview(conn, payload, lease, vs)
         major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
         moved = await capitalise(conn, lease, vs, payload.event, major, exemption)
         v, errs = moved or event_version(vs, payload.event, major, exemption)
@@ -188,17 +189,9 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
             rec = v.terms["subleases"][-1]
             return {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v),
                     "sublease": {**rec, "netInvestment": "0.00", "gain": "0.00", "rouDerecognised": "0.00"}}
-        smes = await sme.framework_of(conn, payload.tenantId) == sme.SMES
-        inputs = segment_inputs([*ch, v])
-        c = compute(sme.without_slb(inputs) if smes else inputs, await day_count(conn, payload.tenantId))
-        tr = await sme.treatment_of(conn, lease.id) if smes else None
+        c = compute(segment_inputs([*ch, v]), await day_count(conn, payload.tenantId))
     month = month_key(v.effective_date.isoformat())
     seg = c.segments[-1].to_json()
-    if smes and (v.event == "index" or (tr or "").startswith("operating")):
-        # IFRS for SMEs: an operating lease has no liability to remeasure, and on a finance lease an index change is
-        # contingent rent expensed as paid (20.11). The change is still recorded so the payments and expense follow it.
-        keep = {"L0": seg["liabBefore"], "R0": seg["rouBefore"], "liabAdj": "0.00", "rouAdj": "0.00", "derecLiab": "0.00", "derecRou": "0.00", "gainLoss": "0.00"}
-        return {"errors": {}, "ok": c.ok, "segment": {**seg, **keep}, "journals": [], "draft": draft_of(v)}
     return {
         "errors": {},
         "ok": c.ok,
@@ -208,6 +201,43 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         **({"sublease": {**sublease_preview(c, v, month), **({"headLiability": s2(c.segments[0].L0), "headRou": s2(c.segments[0].R0)} if moved else {})}} if v.event == "sublease" else {}),
         **({"sublease": end_preview(c.rows, v)} if v.event == "sublease_end" else {}),
     }
+
+
+async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any, vs: list[Any]) -> dict[str, Any]:
+    """A change under IFRS for SMEs Section 20. An operating lease has nothing on the balance sheet, so only its expense
+    changes, from the date of the change; on a finance lease an index change is contingent rent (20.11)."""
+    empty = {"ok": False, "segment": None, "journals": [], "draft": None}
+    ch, ev = chain_of(vs), payload.event or {}
+    operating = exemption_of(ch[-1].assessment) != "none" or (await sme.treatment_of(conn, lease.id) or "").startswith("operating")
+    basis = None
+    if ev.get("event") == "sublease" and is_iso_date(ev.get("effectiveDate") or "") and not sublease.errors(
+            ev.get("sublease") or {}, ev["effectiveDate"], ch[-1].terms, ch[-1].terms.get("subleases") or []):
+        if (ev.get("sublease") or {}).get("classification") == "finance":
+            return {**empty, "errors": {"classification": "Komputy books subleases as operating leases for IFRS for SMEs."}}
+        row = await sme.decision_of(conn, payload.tenantId, lease.id)
+        basis, err = sme.sublease_class(ev["sublease"], ev["effectiveDate"], ch[-1].terms, (ch[-1].rate or {}).get("value"), operating, dict((row.facts or {}) if row is not None else {}),
+                                        await rules.params(conn, "sme_lease_classification", ch[0].terms["commencementDate"]))
+        if err:
+            return {**empty, "errors": {"sublease": err}}
+    v, errs = event_version(vs, ev, 75, "operating" if operating else "none", basis)
+    if v is not None and not operating and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
+        v.rate = await revised_rate(conn, lease, v)
+    errs = errs or await validate_version(conn, lease, v, vs)
+    if errs:
+        return {**empty, "errors": errs}
+    out = {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v)}
+    if v.event == "sublease":
+        return {**out, "sublease": {**v.terms["subleases"][-1], "netInvestment": "0.00", "gain": "0.00", "rouDerecognised": "0.00"}}
+    if v.event == "sublease_end":
+        return {**out, "sublease": end_preview(sublease.exempt_books(sme.let_out(v.terms))[0], v)}
+    if operating:
+        return {**out, "expense": exempt_impact(sme.head_inputs(ch), sme.head_inputs([*ch, v]))}
+    c = compute(sme.with_change(ch, v), await day_count(conn, payload.tenantId))
+    seg, month = c.segments[-1].to_json(), month_key(v.effective_date.isoformat())
+    if v.event == "index":  # the change is still recorded, so the payments and the expense follow it
+        keep = {"L0": seg["liabBefore"], "R0": seg["rouBefore"], "liabAdj": "0.00", "rouAdj": "0.00", "derecLiab": "0.00", "derecRou": "0.00", "gainLoss": "0.00"}
+        return {**out, "ok": c.ok, "segment": {**seg, **keep}}
+    return {**out, "ok": c.ok, "segment": seg, "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition")]}
 
 
 def end_preview(rows: list[dict[str, Any]], v: Any) -> dict[str, Any]:
