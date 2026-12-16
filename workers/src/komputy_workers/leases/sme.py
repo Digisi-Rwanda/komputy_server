@@ -25,8 +25,8 @@ from komputy_workers.leases.domain.engine import (
     D,
     _pair,
     build_cash_flows,
+    contract_flows,
     exempt_chain_expense,
-    exempt_flows,
     pv_at,
     r2,
     s2,
@@ -89,7 +89,7 @@ def operating_journals(segs: list[dict[str, Any]], as_paid: bool) -> list[dict[s
     if not as_paid:
         return exempt_chain_expense(segs)
     by_month: dict[str, Decimal] = defaultdict(lambda: D(0))
-    for f in exempt_flows(segs):
+    for f in contract_flows(segs):
         by_month[f.date[:7]] += f.amount
     out: list[dict[str, Any]] = []
     for mk in sorted(by_month):

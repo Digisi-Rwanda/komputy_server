@@ -739,8 +739,8 @@ def exempt_expense(t: dict[str, Any], flows: list[Flow] | None = None) -> list[d
     return out
 
 
-def exempt_flows(segs: list[dict[str, Any]]) -> list[Flow]:
-    """What an expensed lease pays, after its changes. The last terms already carry the earlier rents (amountSteps); a
+def contract_flows(segs: list[dict[str, Any]]) -> list[Flow]:
+    """What a lease pays under its contract, after its changes, on the balance sheet or expensed. The last terms already carry the earlier rents (amountSteps); a
     lease that ended early pays what fell due before the day it ended, and the penalty for leaving."""
     last = segs[-1]
     flows = build_cash_flows(last["terms"])
@@ -755,7 +755,7 @@ def exempt_flows(segs: list[dict[str, Any]]) -> list[Flow]:
 def payments_due(segs: list[dict[str, Any]], start: str, days: int = 30) -> list[Flow]:
     """The contract's payments dated from `start` for `days` days, on any lease: on the balance sheet or expensed."""
     end = add_days(start, days)
-    return [f for f in exempt_flows(segs) if start <= f.date < end and f.amount > 0]
+    return [f for f in contract_flows(segs) if start <= f.date < end and f.amount > 0]
 
 
 def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[list[tuple[str, str, Decimal]], Decimal]:
@@ -771,7 +771,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
             start = s["start"]
             if until is not None and start >= until:
                 break
-            left = sum((f.amount for f in exempt_flows(segs[: i + 1])), ZERO) - cum
+            left = sum((f.amount for f in contract_flows(segs[: i + 1])), ZERO) - cum
             if s.get("event") == "termination":
                 cum += left
                 out.append((month_key(start), "Lease ended early: rent paid or owed for the days not used, and any penalty", cum))
@@ -861,7 +861,7 @@ def exempt_impact(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> 
     """What a change does to the expense still to come, for the form: the total from its date, before and after it."""
     eff = after[-1]["start"]
     done = exempt_walk(before, eff)[1]
-    total = [sum((f.amount for f in exempt_flows(x)), ZERO) for x in (before, after)]
+    total = [sum((f.amount for f in contract_flows(x)), ZERO) for x in (before, after)]
     return {"before": s2(r2(total[0] - done)), "after": s2(r2(total[1] - done)), "endDate": eff if after[-1].get("event") == "termination" else after[-1]["terms"]["endDate"]}
 
 

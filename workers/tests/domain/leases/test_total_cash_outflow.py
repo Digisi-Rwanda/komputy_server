@@ -7,7 +7,7 @@ import pytest
 
 from komputy_workers.leases import fx
 from komputy_workers.leases.disclosures import build
-from komputy_workers.leases.domain.engine import compute, exempt_flows, paid_at_start
+from komputy_workers.leases.domain.engine import compute, contract_flows, paid_at_start
 
 D = Decimal
 
@@ -81,7 +81,7 @@ def test_an_expensed_lease_put_on_the_balance_sheet_counts_each_payment_once():
     old, new = terms(end="2026-12-31"), terms()
     inputs = [{**initial(old), "rate": "0"}, {"start": "2026-10-01", "terms": new, "rate": "0.08", "event": "term", "capitalised": True}]
     paid: dict[str, D] = {}
-    for f in exempt_flows(inputs[:1]):
+    for f in contract_flows(inputs[:1]):
         if f.date < "2026-10-01":
             paid[f.date[:7]] = paid.get(f.date[:7], D(0)) + f.amount
     _, lz = lease(inputs, was="short_term", moved="2026-10-01", paid=paid)

@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from komputy_workers.leases import common, sme
 from komputy_workers.leases.common import segment_inputs, version_ns
-from komputy_workers.leases.domain.engine import exempt_chain_expense, exempt_expense, exempt_flows, exempt_impact
+from komputy_workers.leases.domain.engine import contract_flows, exempt_chain_expense, exempt_expense, exempt_impact
 from komputy_workers.leases.events import event_version
 
 TERMS = {"commencementDate": "2026-01-01", "endDate": "2026-12-31",
@@ -60,7 +60,7 @@ def test_a_lease_that_ends_early_stops_and_takes_the_penalty():
     js = exempt_chain_expense(segment_inputs(vs))
     m = monthly(js)
     assert balanced(js) and sum(m.values()) == Decimal("8500.00") and max(m) == "2026-09"
-    assert sum(f.amount for f in exempt_flows(segment_inputs(vs))) == Decimal("8500")
+    assert sum(f.amount for f in contract_flows(segment_inputs(vs))) == Decimal("8500")
 
 
 def test_rent_paid_in_advance_for_unused_months_is_expensed_on_leaving():
@@ -74,7 +74,7 @@ def test_two_changes_in_one_month_still_add_up():
     vs[-1].status = "approved"
     vs = change("term", "2026-07-20", vs=vs, newEndDate="2027-03-31")
     js = exempt_chain_expense(segment_inputs(vs))
-    assert balanced(js) and sum(monthly(js).values()) == sum(f.amount for f in exempt_flows(segment_inputs(vs)))
+    assert balanced(js) and sum(monthly(js).values()) == sum(f.amount for f in contract_flows(segment_inputs(vs)))
 
 
 def errors(vs, eff, monkeypatch):

@@ -338,6 +338,47 @@ async def close_period(tid: str, key: str, lock: bool) -> dict:
     return {"batchId": g["batchId"], "lines": lines}
 
 
+async def test_expected_payments_cover_every_lease(tid: str) -> None:
+    """Rent leaves the bank on an expensed lease too, and in the month a lease ends early."""
+    await setup(tid, period="2027-01")
+    monthly = {**TERMS, "paymentRule": {**TERMS["paymentRule"], "amount": "1000", "frequency": "monthly", "timing": "advance"}}
+    booked = await approved_lease(tid, monthly)
+    expensed = await approved_lease(tid, {**monthly, "paymentRule": {**monthly["paymentRule"], "amount": "300"}})
+    async with tenant_tx(tid) as c:
+        vt = table("lease_versions")
+        await c.execute(vt.update().where(vt.c.lease_id == expensed).values(assessment={**ASSESS, "exemption": "low_value"}))
+        await c.execute(vt.insert().values(id=nid(), tenant_id=tid, lease_id=booked, n=2, status="approved", event="termination", effective_date=date(2027, 1, 20),
+                                           reason="Left early", terms=monthly, assessment=ASSESS, rate={"value": "0.10", "source": "override", "reason": "x"},
+                                           termination_penalty=Decimal("250"), comments=[], created_by=PREP))
+    for lid in (booked, expensed):
+        await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=None, mode="books", requestedBy=REV)
+    await close_period(tid, "2027-01", lock=False)
+    async with tenant_tx(tid) as c:
+        pt = table("lease_actual_payments")
+        rows = (await c.execute(select(pt.c.lease_id, pt.c.date, pt.c.expected, pt.c.match).where(pt.c.tenant_id == tid).order_by(pt.c.date, pt.c.expected))).all()
+    assert [tuple(r) for r in rows] == [
+        (expensed, date(2027, 1, 1), Decimal("300.00"), "late"),
+        (booked, date(2027, 1, 1), Decimal("1000.00"), "late"),
+        (booked, date(2027, 1, 20), Decimal("250.00"), "late"),
+    ]
+    # generated again after one lease was paid and another was approved: the paid one stays, the new one is added
+    later = await approved_lease(tid, {**monthly, "paymentRule": {**monthly["paymentRule"], "amount": "700"}})
+    async with tenant_tx(tid) as c:
+        await c.execute(pt.update().where(pt.c.lease_id == expensed).values(match="matched", reference="BANK-1"))
+        cr = table("lease_close_runs")
+        close = (await c.execute(select(cr).where(cr.c.tenant_id == tid))).first()
+        steps = [{**s, "status": "done" if s["id"] == "matching" else s["status"]} for s in close.steps]
+        await c.execute(cr.update().where(cr.c.id == close.id).values(steps=steps))
+    await run(generate_journals, "leases.generate_journals", tid, tenantId=tid, closeRunId=close.id, requestedBy=PREP)
+    async with tenant_tx(tid) as c:
+        got = (await c.execute(select(pt.c.lease_id, pt.c.expected, pt.c.match).where(pt.c.tenant_id == tid))).all()
+        steps = (await c.execute(select(cr.c.steps).where(cr.c.id == close.id))).scalar_one()
+    assert sorted((r.lease_id, r.expected, r.match) for r in got) == sorted(
+        [(expensed, Decimal("300.00"), "matched"), (booked, Decimal("1000.00"), "late"), (booked, Decimal("250.00"), "late"), (later, Decimal("700.00"), "late")]
+    )
+    assert next(s for s in steps if s["id"] == "matching")["status"] == "todo"
+
+
 async def test_close_catch_up(tid: str) -> None:
     await setup(tid, period="2027-01")
     lid = await approved_lease(tid)

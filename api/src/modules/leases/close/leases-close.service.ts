@@ -308,6 +308,8 @@ export class LeasesCloseService {
 
   /**
    * AP/bank lines (date, vendor, amount, reference, optional currency): auto-match vendor ±10 days; amount compare in Postgres.
+   * Lines that match an amount go first, over the whole file; then any other line takes the landlord's open payment nearest
+   * in amount, as "different". A landlord may have several leases, so the first open payment isn't always the right one.
    * Re-uploads are idempotent by reference. A lease in another currency matches its own currency exactly, or the functional
    * currency within FX_TOLERANCE of the amount at the month's average rate (the bank's rate on the day differs).
    */
@@ -325,6 +327,7 @@ export class LeasesCloseService {
       const seen = new Set((await tenantScoped(tx, leaseActualPayments, t).select(eq(leaseActualPayments.closeId, c.id))).map((p) => p.reference));
       const home = (await entityOf(tx, t))?.currency ?? "";
       let matched = 0, added = 0;
+      const lines: { r: Record<string, string>; ref: string; amt: string; cur: string }[] = [];
       for (const r of recs) {
         const ref = r.reference;
         if (!ref || seen.has(ref)) continue;
@@ -333,12 +336,16 @@ export class LeasesCloseService {
         if (!/^-?\d+(\.\d+)?$/.test(amt)) throw leaseInvalid(`Payment ${ref}: “${r.amount}” isn't a number.`);
         const cur = (r.currency ?? "").toUpperCase();
         if (cur && !/^[A-Z]{3}$/.test(cur)) throw leaseInvalid(`Payment ${ref}: “${r.currency}” isn't a three-letter currency code.`);
+        seen.add(ref);
+        lines.push({ r, ref, amt, cur });
+      }
+      const take = async ({ r, ref, amt, cur }: (typeof lines)[number], exact: boolean) =>
         // own: the lease's own currency (the functional one for a domestic lease); fn: the functional currency for a foreign lease
-        const hit = await rows<{ id: string }>(tx, sql`
-          with p as (select id, expected, expected_functional, coalesce(currency, ${home}) as own from ${leaseActualPayments}
+        (await rows<{ id: string }>(tx, sql`
+          with p as (select id, date, expected, expected_functional, coalesce(currency, ${home}) as own from ${leaseActualPayments}
                      where close_id = ${c.id} and tenant_id = ${t} and match = 'late'
-                       and lower(vendor) = lower(${r.vendor}) and abs(date - ${r.date}::date) <= 10 order by date limit 1),
-          k as (select id,
+                       and lower(vendor) = lower(${r.vendor}) and abs(date - ${r.date}::date) <= 10),
+          k0 as (select id, date, least(abs(${amt}::numeric - coalesce(expected, 0)), abs(${amt}::numeric - expected_functional)) as off,
                   (${cur} = '' or ${cur} = own) and abs(${amt}::numeric - coalesce(expected, 0)) < 0.01 as own_ok,
                   expected_functional is not null and (${cur} = '' or ${cur} = ${home})
                     and abs(${amt}::numeric - expected_functional) <= abs(expected_functional) * ${FX_TOLERANCE}::numeric as fn_ok,
@@ -346,18 +353,22 @@ export class LeasesCloseService {
                        when expected_functional is null then own
                        when abs(${amt}::numeric - coalesce(expected, 0)) <= abs(${amt}::numeric - expected_functional) then own
                        else ${home} end as paid_in
-                from p)
+                from p),
+          k as (select * from k0 where ${exact} = false or own_ok or coalesce(fn_ok, false) order by off, date, id limit 1)
           update ${leaseActualPayments} a set amount = ${amt}::numeric, reference = ${ref}, date = ${r.date}::date,
             paid_in = case when k.own_ok then k.paid_in when k.fn_ok then ${home} else k.paid_in end,
             match = case when k.own_ok or k.fn_ok then 'matched' else 'different' end
           from k where a.id = k.id
-          returning a.id`);
-        if (hit.length) matched++;
+          returning a.id`)).length > 0;
+      const rest: typeof lines = [];
+      for (const l of lines) if (await take(l, true)) matched++; else rest.push(l);
+      for (const l of rest) {
+        const { r, ref, amt, cur } = l;
+        if (await take(l, false)) matched++;
         else {
           await tenantScoped(tx, leaseActualPayments, t).insert({ id: newId(), closeId: c.id, date: r.date, vendor: r.vendor, amount: amt, reference: ref, match: "unmatched", paidIn: cur || home || null });
           added++;
         }
-        seen.add(ref);
       }
       await audit(tx, this.audit, "close.payments", "leases.close", key, { matched, unmatched: added });
       return { matched, unmatched: added };

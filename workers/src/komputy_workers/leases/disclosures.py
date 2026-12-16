@@ -419,7 +419,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
     from komputy_workers.leases.close import books_of
     from komputy_workers.leases.common import day_count
     from komputy_workers.leases.domain import sublease
-    from komputy_workers.leases.domain.engine import exempt_flows, paid_at_start
+    from komputy_workers.leases.domain.engine import contract_flows, paid_at_start
     from komputy_workers.leases.rules import params
     from komputy_workers.runtime.db import metadata, table
 
@@ -516,13 +516,13 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if was:
             expense = exempt_lines(b.journals or [])[0]
-            for f in exempt_flows(segment_inputs(vs[:mi])):
+            for f in contract_flows(segment_inputs(vs[:mi])):
                 if f.date < moved:  # rent due on the day itself is a payment of the lease on the balance sheet
                     paid[f.date[:7]] += f.amount
         if exempt:
             # as agreed at the period end: a change that takes effect later isn't a commitment yet (55)
             agreed = [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
-            for f in exempt_flows(segment_inputs(agreed)):
+            for f in contract_flows(segment_inputs(agreed)):
                 paid[f.date[:7]] += f.amount
             for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
                 paid[m] -= v

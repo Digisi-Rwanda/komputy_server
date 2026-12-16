@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, not_, select
 
 from komputy_workers.contracts import LeasesGenerateJournalsPayload
 from komputy_workers.leases import fx
@@ -15,13 +15,13 @@ from komputy_workers.leases.common import (
     entity_of,
     in_force,
     invalid,
-    moved_index,
     new_id,
     now,
+    segment_inputs,
     setup_versions,
 )
 from komputy_workers.leases.domain.dates import month_end
-from komputy_workers.leases.domain.engine import build_cash_flows
+from komputy_workers.leases.domain.engine import contract_flows
 from komputy_workers.runtime.db import metadata, table, tenant_tx
 from komputy_workers.runtime.events import publish
 from komputy_workers.runtime.registry import JobContext, job
@@ -133,11 +133,13 @@ async def build_batch_lines(conn: Any, tenant_id: str, key: str, fx_balances: di
     return out
 
 
-async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: str) -> int:
-    """C:394-442: scheduled payments this month become 'late' rows until an AP/bank file is matched.
+async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: str, settled: set[str] = frozenset()) -> int:
+    """C:394-442: scheduled payments this month become 'late' rows until an AP/bank file is matched: every lease with
+    books, on the balance sheet or expensed, because the rent leaves the bank either way.
 
     A lease in another currency also carries the payment in the functional currency at the month's average rate, so a
     bank line in either currency can match it (IAS 21.22: the rate on the day, for which the average is a proxy).
+    `settled`: leases already matched or resolved this month, left as they are.
     """
     start, end = f"{period}-01", month_end(period)
     functional, currency_of, rates = await fx_context(conn, tenant_id, period)
@@ -149,22 +151,19 @@ async def expected_payments(conn: Any, tenant_id: str, close_id: str, period: st
     n = 0
     for lease in (
         await conn.execute(
-            select(lt, bt.c.exempt).join(bt, bt.c.lease_id == lt.c.id).where(lt.c.tenant_id == tenant_id)
+            select(lt).join(bt, bt.c.lease_id == lt.c.id).where(lt.c.tenant_id == tenant_id)
         )
     ).all():
-        if lease.exempt:
+        if lease.id in settled:
             continue
         chain = list((await conn.execute(select(vt).where(vt.c.lease_id == lease.id, vt.c.status == "approved").order_by(vt.c.n))).all())
-        last = chain[-1] if chain else None
-        if last is None or last.event == "termination":
+        if not chain:
             continue
-        moved = moved_index(chain)  # expensed until then: its rent wasn't matched, like any expensed lease's
-        since = chain[moved].effective_date.isoformat() if moved else ""
         c = currency_of.get(lease.id)
         foreign = bool(c and functional and c != functional)
         avg = (rates.get(c, {}).get(period) or (None, None))[1] if foreign else None
-        for i, f in enumerate(build_cash_flows(last.terms)):
-            if start <= f.date <= end and f.date >= since and f.amount:
+        for i, f in enumerate(contract_flows(segment_inputs(chain))):
+            if start <= f.date <= end and f.amount:
                 fx_cols = {"currency": c, "expected_functional": (f.amount * avg).quantize(Decimal("0.01")) if avg else None} if foreign else {}
                 await conn.execute(
                     pt.insert().values(
@@ -260,15 +259,19 @@ async def generate_journals(payload: LeasesGenerateJournalsPayload, ctx: JobCont
                     for ln in lines
                 ],
             )
-        n_pay = 0
-        if not (await conn.execute(select(pt.c.id).where(pt.c.close_id == c.id).limit(1))).first():
-            n_pay = await expected_payments(conn, tid, c.id, key)
+        # regenerating follows the leases as they are now: one approved or changed since gets its payments, and what
+        # someone already matched or settled stays
+        open_ = and_(pt.c.match == "late", pt.c.resolution.is_(None))
+        settled = set((await conn.execute(select(pt.c.lease_id).where(pt.c.close_id == c.id, pt.c.expected.is_not(None), not_(open_)))).scalars())
+        await conn.execute(pt.delete().where(pt.c.close_id == c.id, open_, pt.c.lease_id.not_in(settled)))
+        n_pay = await expected_payments(conn, tid, c.id, key, settled)
+        unsettled = (await conn.execute(select(pt.c.id).where(pt.c.close_id == c.id, pt.c.match != "matched", pt.c.resolution.is_(None)).limit(1))).first()
 
         at = now().isoformat()
         steps[STEPS.index("generate")].update(status="done", doneBy=user, doneAt=at)
         nxt = steps[STEPS.index("matching")]
-        if nxt["status"] == "locked":
-            nxt["status"] = "todo"
+        if nxt["status"] == "locked" or unsettled:
+            nxt.update(status="todo", doneBy=None, doneAt=None)
         for sid in ("reconcile", "approve", "post"):  # regenerating invalidates later steps
             s = steps[STEPS.index(sid)]
             if s["status"] != "locked":
