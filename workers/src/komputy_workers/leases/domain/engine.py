@@ -762,10 +762,20 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
     """(month, memo, cumulative expense after it) for an expensed lease and its changes, and the expense to `until`.
 
     A change to a short-term lease makes it a new lease from that date (IFRS 16.7), so what is already expensed stays
-    and the rest of the payments, as changed, is spread evenly over the term that is left."""
+    and the rest of the payments, as changed, is spread evenly over the term that is left. With `asPaid` on the first
+    input the expense is each month's rent as it falls due (IFRS for SMEs 20.15(b))."""
     segs = [s for s in segs if s.get("event") not in SUBLEASE_EVENTS]  # a sublease leaves the head lease's rent as it was
     out: list[tuple[str, str, Decimal]] = []
     cum = ZERO
+    if segs and segs[0].get("asPaid"):
+        due: dict[str, Decimal] = {}
+        for f in contract_flows(segs):
+            if until is None or f.date < until:
+                due[f.date[:7]] = due.get(f.date[:7], ZERO) + f.amount
+        for mk in sorted(due):
+            cum += due[mk]
+            out.append((mk, "Operating lease payment (IFRS for SMEs 20.15(b))", cum))
+        return out, cum
     with localcontext(CTX):
         for i, s in enumerate(segs):
             start = s["start"]
@@ -795,7 +805,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
 def exempt_chain_expense(segs: list[dict[str, Any]], until: str | None = None) -> list[dict[str, Any]]:
     """The journals of an expensed lease with its changes (see exempt_walk), up to `until`; one without changes is
     exempt_expense."""
-    if len(segs) == 1 and until is None:
+    if len(segs) == 1 and until is None and not segs[0].get("asPaid"):
         return exempt_expense(segs[0]["terms"])
     out: list[dict[str, Any]] = []
     prev = ZERO

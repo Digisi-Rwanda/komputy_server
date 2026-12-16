@@ -7,9 +7,16 @@ const rev = z.coerce.number().int();
 /** IFRS for SMEs Section 20: the applied class (engine), the reviewer's decision and the facts behind it. */
 export const ClassificationOut = z.object({
   framework: z.string(), treatment: z.string().nullable(),
-  applied: z.object({ class: z.string(), suggested: z.string(), decided: z.boolean(), reasons: z.array(z.string()), inflationLinked: z.boolean() }).nullable(),
+  applied: z.object({
+    class: z.string(), suggested: z.string(), decided: z.boolean(), reasons: z.array(z.string()), inflationLinked: z.boolean(),
+    /** 20.8: the changes the two sides agreed to on an operating lease, each with the class Komputy suggests from that date */
+    changes: z.array(z.object({ n: z.number(), from: z.string(), event: z.string(), suggested: z.string(), reasons: z.array(z.string()) })),
+    /** the change from which the books treat it as a finance lease, and the rate used (its fair value set it, or the company's rates) */
+    changeFrom: z.number().nullable(), changeDate: z.string().nullable(), changeRate: z.string().nullable(), changeAtFairValue: z.boolean(),
+  }).nullable(),
   decision: z.enum(["finance", "operating"]).nullable(), rationale: z.string(),
-  facts: z.object({ transfersOwnership: z.boolean().optional(), specialised: z.boolean().optional(), economicLifeYears: z.number().nullable().optional(), fairValue: z.string().nullable().optional(), inflationLinked: z.boolean().optional() }),
+  facts: z.object({ transfersOwnership: z.boolean().optional(), specialised: z.boolean().optional(), economicLifeYears: z.number().nullable().optional(), fairValue: z.string().nullable().optional(), inflationLinked: z.boolean().optional(),
+    changeFrom: z.number().nullable().optional(), changeFairValue: z.string().nullable().optional(), checkedTo: z.number().nullable().optional() }),
   decidedBy: z.string().nullable(), decidedAt: z.string().nullable(),
 });
 export const ClassifyIn = z.object({
@@ -18,6 +25,8 @@ export const ClassifyIn = z.object({
   facts: z.object({
     transfersOwnership: z.boolean().optional(), specialised: z.boolean().optional(), inflationLinked: z.boolean().optional(),
     economicLifeYears: z.number().positive().max(200).nullable().optional(), fairValue: z.string().regex(/^\d+(\.\d+)?$/).nullable().optional(),
+    // an operating lease that is a finance lease from an agreed change (the version's number), and the asset's fair value that day
+    changeFrom: z.number().int().positive().nullable().optional(), changeFairValue: z.string().regex(/^\d+(\.\d+)?$/).nullable().optional(),
   }),
 });
 export class ClassifyDto extends dto(ClassifyIn) {}

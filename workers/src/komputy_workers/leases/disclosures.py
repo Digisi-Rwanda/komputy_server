@@ -463,6 +463,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         .group_by(jl.c.lease_id, jb.c.period)
     )).all():
         variable[lid][month] += _d(amt)
+    from komputy_workers.leases import sme
     from komputy_workers.leases.sme import SMES, framework_of, let_out
 
     smes = await framework_of(conn, tenant_id) == SMES
@@ -478,9 +479,11 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         ex = exemption_of(a)
         exempt = ("operating" if treatment.startswith("operating") else ex if ex != "none" else "short_term") if b.exempt else None
         # an expensed lease that went onto the balance sheet: still expensed in the notes of a period that ended before then
-        mi = None if b.exempt else moved_index(vs)
+        # (IFRS for SMEs: an operating lease until the agreed change that made it a finance lease, 20.8)
+        since = (getattr(b, "classification", None) or {}).get("changeFrom") if smes else None
+        mi = None if b.exempt else next((i for i, v in enumerate(vs) if i and v.n == since), None) if smes else moved_index(vs)
         moved = vs[mi].effective_date.isoformat() if mi else ""
-        was = ex if mi else None
+        was = ("operating" if smes else ex) if mi else None
         if was and moved > month_end(key):
             exempt, was = was, None
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
@@ -515,7 +518,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                         fin_paid[j["month"]] += _d(s_x.get("financing")) - _d(j.get("credit"))
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if was:
-            expense = exempt_lines(b.journals or [])[0]
+            expense = exempt_lines([j for j in b.journals or [] if j.get("memo") != sme.CONTINGENT])[0]  # 20.11: a row of its own
             for f in contract_flows(segment_inputs(vs[:mi])):
                 if f.date < moved:  # rent due on the day itself is a payment of the lease on the balance sheet
                     paid[f.date[:7]] += f.amount
@@ -679,6 +682,9 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
     ]
     if any(lz["indexLinked"] for lz in leases):
         desc.append(f"Payments on {sum(1 for lz in leases if lz['indexLinked'])} lease(s) are linked to a price index; on finance leases the increases are contingent rent.")
+    for lz in leases:
+        if lz.get("was") and prior_from <= lz["moved"][:7] <= key:
+            desc.append(f"The terms of {lz['code']} {lz['name']} were changed on {lz['moved']}. It was an operating lease until then and is a finance lease from that date (20.8).")
     opts = [lz for lz in leases if any(o.get("kind") != "purchase" for o in lz["options"])]
     if opts:
         desc.append(f"{len(opts)} lease(s) include renewal or termination options.")

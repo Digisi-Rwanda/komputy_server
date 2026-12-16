@@ -35,7 +35,7 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
     exempt = is_exempt(chain[-1])  # one that stopped qualifying has both: expensed until then, on the balance sheet after
     treatment, classification = ("expensed" if exempt else "capitalised"), None
     if fw == sme.SMES:  # IFRS for SMEs Section 20: finance or operating
-        row = await sme.decision_of(conn, lease.tenant_id, lease.id)
+        row = await sme.pinned(conn, lease, chain, await sme.decision_of(conn, lease.tenant_id, lease.id))
         cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION, "framework": fw,
                         "sme": [row.decision, row.facts] if row is not None else None})
         b = await sme.sme_books(conn, chain, row, dc)
@@ -92,16 +92,16 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
             return {"errors": errs, "liability": None, "rou": None, "checksOk": False, "rows": 0, "computation": None}
         vt = table("lease_versions")
         fw = await sme.framework_of(conn, payload.tenantId)
-        off_books = is_exempt(v)
-        if fw == sme.SMES and not off_books:  # an SME's operating lease isn't on the balance sheet either
+        off_books, row = is_exempt(v), None
+        if fw == sme.SMES:  # an SME's operating lease isn't on the balance sheet either, and its class decides, not the exemption
             ch = chain_of(vs)
+            row = await sme.decision_of(conn, payload.tenantId, lease.id)
             if ch:
                 tr = await sme.treatment_of(conn, lease.id)
                 off_books = bool(tr and tr.startswith("operating"))
             else:
                 c0 = compute(sme.without_slb(segment_inputs([v])), dc)
                 s0 = c0.segments[0]
-                row = await sme.decision_of(conn, payload.tenantId, lease.id)
                 guide = await rules.params(conn, "sme_lease_classification", v.terms["commencementDate"])
                 off_books = sme.classify(v, s0.L0 + s0.prepaid, row, guide)["class"] == "operating"
         if off_books:
@@ -130,7 +130,7 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
         # 20.11: an index change is contingent rent; a sublease leaves the lease as it was
         unchanged = fw == sme.SMES and v.event in ("index", *SUBLEASE_EVENTS)
         try:
-            c = compute(sme.with_change(versions[:-1], v) if fw == sme.SMES else segment_inputs(versions), dc)  # Section 20: the leaseback is any lease
+            c = compute(sme.with_change(versions[:-1], v, row, dc) if fw == sme.SMES else segment_inputs(versions), dc)  # Section 20: the leaseback is any lease
         except (KeyError, ValueError, ArithmeticError) as e:  # malformed terms the validator lets through
             raise UserFacingError("LEASE_INVALID", f"The schedule can't be calculated: {e}") from e
         seg = c.segments[-1]

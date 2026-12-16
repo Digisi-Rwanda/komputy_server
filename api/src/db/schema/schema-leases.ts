@@ -210,7 +210,7 @@ export const leaseClassifications = pgTable(
     leaseId: varchar("lease_id", { length: 26 }).primaryKey().references(() => leases.id, { onDelete: "cascade" }),
     tenantId: tenantId(),
     decision: varchar("decision", { length: 16 }), // finance | operating | null = follow the suggestion
-    /** transfersOwnership, specialised (bool), economicLifeYears (number), fairValue (decimal string), inflationLinked (bool) */
+    /** transfersOwnership, specialised (bool), economicLifeYears (number), fairValue (decimal string), inflationLinked (bool); changeFrom (version n), changeFairValue, changeRate: a finance lease from that change (20.8) */
     facts: jsonb("facts").default({}).notNull(),
     rationale: text("rationale").default("").notNull(),
     decidedBy: varchar("decided_by", { length: 26 }),

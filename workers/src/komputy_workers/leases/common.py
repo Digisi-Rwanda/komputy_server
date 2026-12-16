@@ -179,6 +179,15 @@ def term_years(frm: str, end_date: str) -> float:
     return round(float(months_between(frm, add_days(end_date, 1))) / 12, 2)
 
 
+async def revised_rate(conn: Any, lease: Any, v: Any) -> dict[str, Any]:
+    """No rate given for a modification or term change: the curve rate in force on the effective date for the remaining
+    term (IFRS 16.39-40 and 45 remeasure with a revised rate at that date)."""
+    eff = v.effective_date.isoformat()
+    curve = in_force(await setup_versions(conn, lease.tenant_id, "curves"), eff)
+    yrs = term_years(eff, v.terms["endDate"])
+    return {"value": curve_rate(curve, lease.currency, yrs) or "", "source": "curve", "curveVersion": curve.version if curve else None, "termYears": yrs}
+
+
 async def locked_keys(conn: AsyncConnection, tenant_id: str) -> set[str]:
     t = table("lease_periods")
     return set(

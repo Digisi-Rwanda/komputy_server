@@ -7,7 +7,9 @@ or as the payments fall due when they are structured to rise with expected gener
 
 A change to an operating lease counts from its date: the revised agreement is a new agreement over its term (20.8 and the
 IFRS Foundation's Module 20), so what is already expensed stays and the rest is spread over the term that is left. Section
-20 has no 12-month limit, so the IFRS 16 test on short-term leases doesn't apply.
+20 has no 12-month limit, so the IFRS 16 test on short-term leases doesn't apply. The class is looked at again then (20.8):
+when a reviewer says it is a finance lease from that date, the lease stops being an operating lease that day and goes onto
+the balance sheet with the payments still to be made. Komputy suggests it, and the books follow only the reviewer.
 
 Space sublet to someone else is an operating lease here: the SME keeps the risks and rewards of its own lease, whose
 accounting doesn't change, and the rent is income on a straight-line basis (20.25). A sublease that would itself be a
@@ -15,7 +17,9 @@ finance lease of the asset (20.5) is refused.
 """
 
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, localcontext
+from types import SimpleNamespace
 from typing import Any
 
 from komputy_workers.leases.domain.dates import add_days, days_between, month_end, month_key, next_month_key
@@ -23,9 +27,9 @@ from komputy_workers.leases.domain.engine import (
     CTX,
     SUBLEASE_EVENTS,
     D,
+    Flow,
     _pair,
     build_cash_flows,
-    contract_flows,
     exempt_chain_expense,
     pv_at,
     r2,
@@ -41,8 +45,12 @@ def term_years(t: dict[str, Any]) -> Decimal:
     return Decimal(days_between(t["commencementDate"], add_days(t["endDate"], 1))) / Decimal("365.25")
 
 
-def suggest(first: Any, pv: Decimal | None, facts: dict[str, Any], guide: dict[str, Any] | None = None) -> tuple[str, list[str]]:
-    """(finance | operating, reasons) from the 20.5 situations, using what is recorded. `first` is the initial version."""
+def suggest(first: Any, pv: Decimal | None, facts: dict[str, Any], guide: dict[str, Any] | None = None, on: str = "") -> tuple[str, list[str]]:
+    """(finance | operating, reasons) from the 20.5 situations, using what is recorded. `first` is the initial version,
+    or, with `on`, the revised agreement from that date."""
+    if on:
+        day = date.fromisoformat(on)
+        on = f"{day.day} {day:%b %Y}"
     g = {**GUIDE, **(guide or {})}
     a, t = first.assessment or {}, first.terms or {}
     if (a.get("exemption") or "none") not in ("none", None):
@@ -57,7 +65,8 @@ def suggest(first: Any, pv: Decimal | None, facts: dict[str, Any], guide: dict[s
     if life and life > 0:
         yrs = term_years(t)
         if yrs * 100 >= life * D(g["majorPartPct"]):
-            why.append(f"The {yrs:.1f}-year term is the major part of the asset's {life.normalize():f}-year economic life (20.5(c)).")
+            why.append(f"The {yrs:.1f} years left from {on} are the major part of the {life.normalize():f} years the asset can still be used (20.5(c))." if on
+                       else f"The {yrs:.1f}-year term is the major part of the asset's {life.normalize():f}-year economic life (20.5(c)).")
     fv = D(facts.get("fairValue")) if facts.get("fairValue") not in (None, "") else None
     if fv and fv > 0 and pv is not None and pv * 100 >= fv * D(g["substantiallyAllPct"]):
         why.append(f"The present value of the payments ({pv:,.0f}) is substantially all of the asset's fair value ({fv:,.0f}) (20.5(d)).")
@@ -65,7 +74,7 @@ def suggest(first: Any, pv: Decimal | None, facts: dict[str, Any], guide: dict[s
         why.append("The asset is so specialised that only you can use it without major changes (20.5(e)).")
     if why:
         return "finance", why
-    missing = [k for k, v in (("economic life", life), ("fair value", fv)) if not v]
+    missing = [k for k, v in (("economic life", life), (f"fair value on {on}" if on else "fair value", fv)) if not v]
     return "operating", [
         "None of the 20.5 situations applies to what is recorded, so the lease doesn't transfer substantially all the risks and rewards of ownership."
         + (f" Add the asset's {' and '.join(missing)} to test 20.5(c) and (d)." if missing else "")
@@ -83,27 +92,55 @@ def classify(first: Any, pv: Decimal | None, row: Any, guide: dict[str, Any] | N
     }
 
 
-def operating_journals(segs: list[dict[str, Any]], as_paid: bool) -> list[dict[str, Any]]:
-    """20.15: straight-line over the term, or (b) the payment due each month when rent follows general inflation.
-    `segs` are the lease and its changes (engine inputs): each change counts from its date, and an early end stops it."""
-    if not as_paid:
-        return exempt_chain_expense(segs)
-    by_month: dict[str, Decimal] = defaultdict(lambda: D(0))
-    for f in contract_flows(segs):
-        by_month[f.date[:7]] += f.amount
-    out: list[dict[str, Any]] = []
-    for mk in sorted(by_month):
-        base = {"month": mk, "date": month_end(mk), "kind": "expense", "memo": "Operating lease payment (IFRS for SMEs 20.15(b))"}
-        _pair(out, base, "lease_expense", "cash_payable", r2(by_month[mk]))
+AGREED = ("modification", "term")  # what lessee and lessor agree to change; an index rise or a sublease isn't
+
+
+def change_index(chain: list[Any], row: Any) -> int | None:
+    """Where an operating lease became a finance lease, in its approved versions: the agreed change a reviewer named (20.8)."""
+    n = (row.facts or {}).get("changeFrom") if row is not None and row.decision == "operating" else None
+    if n is None or slb_facts(chain[0].terms):
+        return None
+    return next((i for i, v in enumerate(chain) if i and v.n == int(n) and v.event in AGREED), None)
+
+
+def flows_from(v: Any) -> tuple[str, list[Flow]]:
+    """The date of a change, and the payments still to be made from then."""
+    on = v.effective_date.isoformat()
+    return on, [f for f in build_cash_flows(v.terms) if f.date >= on]
+
+
+def retest(chain: list[Any], facts: dict[str, Any], guide: dict[str, Any], dc: str) -> list[dict[str, Any]]:
+    """20.8: the class of the revised agreement, for each change the two sides agreed to: what is left of the term and the
+    rent against what is left of the asset's life and its fair value on that day."""
+    out = []
+    life = D(facts.get("economicLifeYears")) if facts.get("economicLifeYears") not in (None, "") else None
+    for v in chain[1:]:
+        if v.event not in AGREED:
+            continue
+        on, flows = flows_from(v)
+        used = Decimal(days_between(chain[0].terms["commencementDate"], on)) / Decimal("365.25")
+        left = max(life - used, Decimal("0.1")).quantize(Decimal("0.1")) if life else None
+        rate = D((facts.get("changeRate") if v.n == facts.get("changeFrom") else None) or (v.rate or {}).get("value") or "0")
+        pv = pv_at(flows, on, rate, on, dc) + sum((f.amount for f in flows if f.at <= on), D(0))
+        as_new = SimpleNamespace(terms={**v.terms, "commencementDate": on}, assessment={**(v.assessment or {}), "exemption": "none"})
+        cls, why = suggest(as_new, pv, {**facts, "economicLifeYears": left, "fairValue": facts.get("changeFairValue")}, guide, on)
+        out.append({"n": v.n, "from": on, "event": v.event, "suggested": cls, "reasons": why})
     return out
 
 
-def fair_value_rate(terms: dict[str, Any], rate: Decimal, fair_value: Decimal, dc: str) -> Decimal | None:
+def operating_journals(segs: list[dict[str, Any]], as_paid: bool) -> list[dict[str, Any]]:
+    """20.15: straight-line over the term, or (b) the payment due each month when rent follows general inflation.
+    `segs` are the lease and its changes (engine inputs): each change counts from its date, and an early end stops it."""
+    return exempt_chain_expense([{**s, "asPaid": as_paid} for s in segs])
+
+
+def fair_value_rate(terms: dict[str, Any], rate: Decimal, fair_value: Decimal, dc: str, on: str = "") -> Decimal | None:
     """20.9: when the fair value is below the present value of the minimum lease payments, the rate at which they
-    discount to the fair value (so the liability starts at fair value). None when no cap applies."""
-    comm = terms["commencementDate"]
-    flows = build_cash_flows(terms)
-    prepaid = sum((f.amount for f in flows if f.at <= comm), D(0)) + D(terms.get("prepaidBeforeCommencement"))
+    discount to the fair value (so the liability starts at fair value). None when no cap applies. `on`: the date of the
+    change from which the lease is a finance lease, instead of its start."""
+    comm = on or terms["commencementDate"]
+    flows = [f for f in build_cash_flows(terms) if not on or f.date >= on]
+    prepaid = sum((f.amount for f in flows if f.at <= comm), D(0)) + (D(0) if on else D(terms.get("prepaidBeforeCommencement")))
 
     def pv(r: Decimal) -> Decimal:
         return pv_at(flows, comm, r, comm, dc) + prepaid
@@ -120,6 +157,9 @@ def fair_value_rate(terms: dict[str, Any], rate: Decimal, fair_value: Decimal, d
     return ((lo + hi) / 2).quantize(Decimal("0.0000001"))
 
 
+CONTINGENT = "Contingent rent (IFRS for SMEs 20.11)"
+
+
 def contingent_rent(base_rows: list[dict[str, Any]], full_rows: list[dict[str, Any]]) -> dict[str, Decimal]:
     """20.11: payments above (or below) those in the liability, by month: index increases, expensed as incurred."""
     base = {r["month"]: D(r.get("payments")) for r in base_rows}
@@ -134,7 +174,7 @@ def contingent_rent(base_rows: list[dict[str, Any]], full_rows: list[dict[str, A
 def contingent_journals(rent: dict[str, Decimal]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for mk in sorted(rent):
-        _pair(out, {"month": mk, "date": month_end(mk), "kind": "expense", "memo": "Contingent rent (IFRS for SMEs 20.11)"}, "lease_expense", "cash_payable", rent[mk])
+        _pair(out, {"month": mk, "date": month_end(mk), "kind": "expense", "memo": CONTINGENT}, "lease_expense", "cash_payable", rent[mk])
     return out
 
 
@@ -168,11 +208,37 @@ def head_inputs(chain: list[Any]) -> list[dict[str, Any]]:
     return _own(segment_inputs([v for v in chain if v.event not in SUBLEASE_EVENTS]))
 
 
-def with_change(chain: list[Any], v: Any) -> list[dict[str, Any]]:
+def with_change(chain: list[Any], v: Any, row: Any = None, dc: str = "periodic") -> list[dict[str, Any]]:
     """Engine inputs to measure one change to a finance lease: earlier index changes never reached its liability."""
     from komputy_workers.leases.common import segment_inputs
 
-    return _own(segment_inputs([*base_chain(chain), v]))
+    k = change_index(chain, row)
+    if k is None:
+        return _own(segment_inputs([*base_chain(chain), v]))
+    return [*changed_inputs(chain, k, row.facts, dc), *_own(segment_inputs([chain[k], v]))[1:]]
+
+
+def changed_inputs(chain: list[Any], k: int, facts: dict[str, Any], dc: str, index_too: bool = False) -> list[dict[str, Any]]:
+    """Engine inputs of a lease that was an operating lease until its version k and a finance lease from then on: index
+    changes count in the rent expensed before that, and are contingent rent after it (20.11) unless `index_too`."""
+    keep = [v for i, v in enumerate(chain) if i == k or (v.event not in SUBLEASE_EVENTS and (i < k or index_too or v.event != "index"))]
+    out = []
+    for x, v in zip(head_inputs(keep), keep, strict=True):
+        x = {**x, "capitalised": v is chain[k]}
+        if v is chain[k]:
+            x["rate"] = str(change_rate(v, facts, dc)[0])
+        elif v.n < chain[k].n and facts.get("inflationLinked"):
+            x["asPaid"] = True
+        out.append(x)
+    return out
+
+
+def change_rate(v: Any, facts: dict[str, Any], dc: str) -> tuple[Decimal, bool]:
+    """The rate of a lease that becomes a finance lease at change v, and whether the fair value set it (20.9)."""
+    rate = D(facts.get("changeRate") or (v.rate or {}).get("value") or "0")
+    fv = D(facts.get("changeFairValue")) if facts.get("changeFairValue") not in (None, "") else D(0)
+    capped = fair_value_rate(v.terms, rate, fv, dc, v.effective_date.isoformat()) if fv > 0 else None
+    return (rate, False) if capped is None else (capped, True)
 
 
 def _own(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -326,6 +392,38 @@ def base_chain(chain: list[Any]) -> list[Any]:
     return [v for i, v in enumerate(chain) if i == 0 or v.event not in ("index", *SUBLEASE_EVENTS)]
 
 
+def capped_base(cl: dict[str, Any], first: Any, base: list[dict[str, Any]], sale: dict[str, Any] | None, dc: str) -> list[dict[str, Any]]:
+    """20.9 at the start of a finance lease: the fair value, when it is below the present value of the payments."""
+    fv_text = cl["facts"].get("fairValue") if cl["facts"].get("fairValue") not in (None, "") else (sale or {}).get("fairValue")
+    fv = D(fv_text) if fv_text not in (None, "") else None
+    capped = fair_value_rate(first.terms, D(base[0]["rate"]), fv, dc) if fv and fv > 0 else None
+    if capped is None:
+        return base
+    cl["fairValueRate"] = str(capped)
+    cl["reasons"] = [*cl["reasons"], f"The fair value is below the present value of the payments, so the lease is recorded at fair value: the implied rate is {capped * 100:.4f}% (20.9)."]
+    return [{**base[0], "rate": str(capped)}, *base[1:]]
+
+
+async def pinned(conn: Any, lease: Any, chain: list[Any], row: Any) -> Any:
+    """The decision with the rate of the change it names: the company's rate on that day for the time left, kept from then
+    on so that a later rate curve doesn't move the books."""
+    from sqlalchemy import update
+
+    from komputy_workers.leases.common import revised_rate
+    from komputy_workers.runtime.db import metadata
+
+    k = change_index(chain, row)
+    if k is None or row.facts.get("changeRate"):
+        return row
+    rate = (await revised_rate(conn, lease, chain[k])).get("value")
+    if not rate:
+        return row
+    facts = {**row.facts, "changeRate": rate}
+    t = metadata.tables["lease_classifications"]
+    await conn.execute(update(t).where(t.c.lease_id == lease.id).values(facts=facts))
+    return SimpleNamespace(decision=row.decision, facts=facts)
+
+
 async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str, Any]:
     """Treatment, classification, rows and journals of a lease under IFRS for SMEs."""
     from komputy_workers.leases.domain import sublease
@@ -343,20 +441,24 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
     slb_m = slb_measure(sale, cl["class"]) if sale else None
     if slb_m:
         cl["saleLeaseback"] = slb_m
-    if cl["class"] == "operating":
+    k = change_index(chain, row) if cl["class"] == "operating" else None
+    if cl["class"] == "operating" and not slb_m:
+        cl["changes"] = retest(chain, cl["facts"], guide, dc)
+    if cl["class"] == "operating" and k is None:
         as_paid = cl["inflationLinked"]
         journals = operating_journals(head_inputs(chain), as_paid) + sublease.exempt_books(sublet)[1]
         if slb_m:
             journals += slb_journals(slb_m, first.terms)[0]
         return {"treatment": "operating_as_paid" if as_paid else "operating", "classification": cl, "rows": [],
                 "journals": journals, "segments": [], "ok": True}
-    fv_text = cl["facts"].get("fairValue") if cl["facts"].get("fairValue") not in (None, "") else (sale or {}).get("fairValue")
-    fv = D(fv_text) if fv_text not in (None, "") else None
-    capped = fair_value_rate(first.terms, D(base[0]["rate"]), fv, dc) if fv and fv > 0 else None
-    if capped is not None:
-        cl["fairValueRate"] = str(capped)
-        cl["reasons"] = [*cl["reasons"], f"The fair value is below the present value of the payments, so the lease is recorded at fair value: the implied rate is {capped * 100:.4f}% (20.9)."]
-        base[0] = {**base[0], "rate": str(capped)}
+    if k is not None:
+        rate, at_fair_value = change_rate(chain[k], cl["facts"], dc)
+        cl |= {"changeFrom": chain[k].n, "changeDate": chain[k].effective_date.isoformat(), "changeRate": str(rate), "changeAtFairValue": at_fair_value}
+        base = changed_inputs(chain, k, cl["facts"], dc)
+        full = changed_inputs(chain, k, cl["facts"], dc, index_too=True)
+    else:
+        base, full = capped_base(cl, first, base, sale, dc), head_inputs(chain)
+        full[0] = base[0]
     c = compute(base, dc)
     rows, journals = [dict(r) for r in c.rows], list(c.journals)
     if slb_m:  # 20.33: the profit is deferred over the lease term; the leased asset is measured as any finance lease
@@ -367,9 +469,7 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
             g = pl.get(r["month"], D(0))
             left -= g - (D(slb_m["recognised"]) if r["month"] == month_key(first.terms["commencementDate"]) else D(0))
             r["slbGain"], r["slbDeferred"] = s2(g), s2(left)
-    full = head_inputs(chain)
     if len(base) < len(full):
-        full[0] = base[0]
         rent = contingent_rent(c.rows, compute(full, dc).rows)
         for r in rows:
             if r["month"] in rent:

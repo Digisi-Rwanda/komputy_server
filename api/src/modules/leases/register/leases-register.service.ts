@@ -524,10 +524,12 @@ export class LeasesRegisterService {
       const e = await entityOf(tx, t);
       const [b] = await tenantScoped(tx, leaseBooks, t).select(eq(leaseBooks.leaseId, lease.id));
       const [c] = await tenantScoped(tx, leaseClassifications, t).select(eq(leaseClassifications.leaseId, lease.id));
-      const applied = (b?.classification ?? null) as { class: string; suggested: string; decided: boolean; reasons: string[]; inflationLinked: boolean } | null;
+      const applied = (b?.classification ?? null) as { class: string; suggested: string; decided: boolean; reasons: string[]; inflationLinked: boolean; changes?: { n: number; from: string; event: string; suggested: string; reasons: string[] }[];
+        changeFrom?: number; changeDate?: string; changeRate?: string; changeAtFairValue?: boolean } | null;
       return {
         framework: e?.framework ?? "IFRS16", treatment: b?.treatment ?? null,
-        applied: applied && { class: applied.class, suggested: applied.suggested, decided: applied.decided, reasons: applied.reasons ?? [], inflationLinked: !!applied.inflationLinked },
+        applied: applied && { class: applied.class, suggested: applied.suggested, decided: applied.decided, reasons: applied.reasons ?? [], inflationLinked: !!applied.inflationLinked,
+          changes: applied.changes ?? [], changeFrom: applied.changeFrom ?? null, changeDate: applied.changeDate ?? null, changeRate: applied.changeRate ?? null, changeAtFairValue: !!applied.changeAtFairValue },
         decision: (c?.decision as "finance" | "operating" | null) ?? null, rationale: c?.rationale ?? "", facts: (c?.facts ?? {}) as Record<string, never>,
         decidedBy: c?.decidedBy ?? null, decidedAt: c?.decidedAt ? iso(c.decidedAt) : null,
       };
@@ -539,15 +541,29 @@ export class LeasesRegisterService {
     need.review(u);
     const t = tid(u);
     return this.tx.run(async (tx) => {
-      const { lease } = await loadLease(tx, t, leaseId);
+      const { lease, vs } = await loadLease(tx, t, leaseId);
       const e = await entityOf(tx, t);
       if (e?.framework !== "SMES") throw leaseInvalid("Finance and operating classification applies to companies on IFRS for SMEs. Change the framework in Settings first.");
       if (b.decision && !b.rationale.trim()) throw leaseInvalid("Say why the lease is a finance or an operating lease.", "rationale");
-      const vals = { decision: b.decision, facts: b.facts, rationale: b.rationale.trim(), decidedBy: u.id, decidedAt: new Date(), updatedAt: new Date() };
+      const { changeFrom, changeFairValue, ...rest } = b.facts;
+      if (changeFrom != null) {
+        const v = vs.find((x) => x.n === changeFrom && x.status === "approved");
+        if (!v || !["modification", "term"].includes(v.event)) throw leaseInvalid("Pick a change you and the lessor agreed to, and that is approved.", "decision");
+        if (b.decision !== "operating") throw leaseInvalid("Only an operating lease can become a finance lease at a change.", "decision");
+        if ((vs[0]?.terms as { saleLeaseback?: unknown } | null)?.saleLeaseback) throw leaseInvalid("Changing the class of a sale and leaseback isn't built yet. Record this one outside Komputy for now.", "decision");
+      }
+      // the rate of the change isn't kept from the last decision: the engine looks it up again for the one saved now
+      // checkedTo: the last agreed change this decision has looked at, so the lease asks again only after a later one (20.8)
+      const agreed = vs.filter((x) => x.status === "approved" && ["modification", "term"].includes(x.event)).map((x) => x.n);
+      const facts = {
+        ...rest, ...(changeFrom != null && { changeFrom, changeFairValue: changeFairValue ?? null }),
+        ...(b.decision && agreed.length && { checkedTo: Math.max(...agreed) }),
+      };
+      const vals = { decision: b.decision, facts, rationale: b.rationale.trim(), decidedBy: u.id, decidedAt: new Date(), updatedAt: new Date() };
       await tx.insert(leaseClassifications).values({ leaseId: lease.id, tenantId: t, ...vals })
         .onConflictDoUpdate({ target: leaseClassifications.leaseId, set: vals });
       await recalcBooks(tx, this.outbox, t, u.id, [lease.id]);
-      await audit(tx, this.audit, "lease.classify", "leases.lease", lease.id, { decision: b.decision, facts: b.facts }, b.rationale);
+      await audit(tx, this.audit, "lease.classify", "leases.lease", lease.id, { decision: b.decision, facts }, b.rationale);
       return { ok: true as const };
     });
   }

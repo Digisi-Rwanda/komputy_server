@@ -260,6 +260,13 @@
       "when": 1797413250747,
       "tag": "0036_sme_changes_and_subleases",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797427956805,
+      "tag": "0037_sme_class_change",
+      "breakpoints": true
     }
   ]
 }
