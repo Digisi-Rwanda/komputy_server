@@ -225,7 +225,7 @@ async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any
     if v.event == "sublease_end":
         return {**out, "sublease": end_preview(sublease.exempt_books(sme.let_out(v.terms))[0], v)}
     if operating:
-        return {**out, "expense": exempt_impact(sme.head_inputs(ch), sme.head_inputs([*ch, v]))}
+        return {**out, "expense": exempt_impact(sme.operating_inputs(ch, row), sme.operating_inputs([*ch, v], row))}
     dc = await day_count(conn, payload.tenantId)
     c = compute(sme.with_change(ch, v, row, dc), dc)
     seg, month = c.segments[-1].to_json(), month_key(v.effective_date.isoformat())

@@ -10,6 +10,7 @@ the IFRS rulebook in force (rule "disclosures"), so an approved amendment to the
 import io
 from collections import defaultdict
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, select
@@ -498,8 +499,10 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         mi = None if b.exempt else next((i for i, v in enumerate(vs) if i and v.n == since), None) if smes else moved_index(vs)
         moved = vs[mi].effective_date.isoformat() if mi else ""
         was = ("operating" if smes else ex) if mi else None
+        # the other way round: a finance lease until the change, an operating lease since
+        released = bool(was and smes and treatment.startswith("operating"))
         if was and moved > month_end(key):
-            exempt, was = was, None
+            exempt, was, released = None if released else was, None, False
         expense: dict[str, Decimal] = defaultdict(lambda: D0)
         slb_gain: dict[str, Decimal] = defaultdict(lambda: D0)
         slb_int: dict[str, Decimal] = defaultdict(lambda: D0)
@@ -533,13 +536,14 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         paid: dict[str, Decimal] = defaultdict(lambda: D0)
         if was:
             expense = exempt_lines([j for j in b.journals or [] if j.get("memo") != sme.CONTINGENT])[0]  # 20.11: a row of its own
-            for f in contract_flows(segment_inputs(vs[:mi])):
+            for f in [] if released else contract_flows(segment_inputs(vs[:mi])):
                 if f.date < moved:  # rent due on the day itself is a payment of the lease on the balance sheet
                     paid[f.date[:7]] += f.amount
-        if exempt:
+        if exempt or released:
             # as agreed at the period end: a change that takes effect later isn't a commitment yet (55)
             agreed = [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
-            for f in contract_flows(segment_inputs(agreed)):
+            decided = SimpleNamespace(decision="finance", facts=b.classification["facts"] | {"changeFrom": since}) if released else None
+            for f in contract_flows(sme.operating_inputs(agreed, decided) if released else segment_inputs(agreed)):
                 paid[f.date[:7]] += f.amount
             for m, v in fin_paid.items():  # not a lease payment (IFRS 16.101(b))
                 paid[m] -= v
@@ -587,10 +591,10 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         sub_future: list[tuple[str, Decimal, Decimal, Decimal]] = []
         if subs:
             dc = dc or await day_count(conn, tenant_id)
-            sub_future = sublease_future(sub_rows or b.rows or [], subs, moved or (first.terms or {}).get("commencementDate") or "", dc, key, closing)
+            sub_future = sublease_future(sub_rows or b.rows or [], subs, ("" if released else moved) or (first.terms or {}).get("commencementDate") or "", dc, key, closing)
         out.append({
             "code": lz.code, "name": lz.name, "assetClass": lz.asset_class, "currency": currency, "fxFrom": fx_from,
-            "exempt": exempt, "was": was, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
+            "exempt": exempt, "was": was, "released": released, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
             "impairments": [{**x, "reason": next((v.reason for v in vs if v.event == "impairment" and v.effective_date.isoformat() == x["date"]), "")}
@@ -630,8 +634,8 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
     end_date, prior_end = month_end(key), month_end(prior_key)
     cols = [f"Year to {end_date}", f"Year to {prior_end}"]
     who = entity or "The company"
-    fin = [lz for lz in leases if not lz["exempt"]]
-    ops = [lz for lz in leases if lz["exempt"]]
+    fin = [lz for lz in leases if not lz["exempt"] and not lz.get("released")]
+    ops = [lz for lz in leases if lz["exempt"] or lz.get("released")]  # released: a finance lease until its terms changed (20.8)
     warnings: list[str] = []
     other_ccy = sorted({lz["currency"] for lz in leases if lz["currency"] and lz["currency"] != currency})
     if other_ccy:
@@ -676,6 +680,7 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         *([_row("Impairment of assets held under finance leases reversed", -now["pl"]["restored"], -before["pl"]["restored"])] if now["pl"]["restored"] or before["pl"]["restored"] else []),
         _row("Finance charges on finance leases", now["liab"]["interest"], before["liab"]["interest"]),
         _row("Contingent rents recognised as an expense", now["pl"]["contingent"], before["pl"]["contingent"]),
+        *([_row("Gain (-) or loss on finance leases changed or ended early", -now["pl"]["gainLoss"], -before["pl"]["gainLoss"])] if now["pl"]["gainLoss"] or before["pl"]["gainLoss"] else []),
         *([_row("Income from space sublet to others", -now["sub"]["subleaseIncome"], -before["sub"]["subleaseIncome"])] if now["sub"]["subleaseIncome"] or before["sub"]["subleaseIncome"] else []),
         *([_row("Gain (-) or loss on sale and leaseback", -now["pl"]["slbGain"], -before["pl"]["slbGain"])] if now["pl"]["slbGain"] or before["pl"]["slbGain"] else []),
     ]}
@@ -702,7 +707,9 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         desc.append(f"Payments on {sum(1 for lz in leases if lz['indexLinked'])} lease(s) are linked to a price index; on finance leases the increases are contingent rent.")
     for lz in leases:
         if lz.get("was") and prior_from <= lz["moved"][:7] <= key:
-            desc.append(f"The terms of {lz['code']} {lz['name']} were changed on {lz['moved']}. It was an operating lease until then and is a finance lease from that date (20.8).")
+            desc.append(f"The terms of {lz['code']} {lz['name']} were changed on {lz['moved']}. " + (
+                "It was a finance lease until then and is an operating lease from that date (20.8): the asset and the liability were derecognised, and the difference is in profit or loss."
+                if lz.get("released") else "It was an operating lease until then and is a finance lease from that date (20.8)."))
     opts = [lz for lz in leases if any(o.get("kind") != "purchase" for o in lz["options"])]
     if opts:
         desc.append(f"{len(opts)} lease(s) include renewal or termination options.")

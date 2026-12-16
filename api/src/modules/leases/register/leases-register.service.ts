@@ -549,14 +549,14 @@ export class LeasesRegisterService {
       if (changeFrom != null) {
         const v = vs.find((x) => x.n === changeFrom && x.status === "approved");
         if (!v || !["modification", "term"].includes(v.event)) throw leaseInvalid("Pick a change you and the lessor agreed to, and that is approved.", "decision");
-        if (b.decision !== "operating") throw leaseInvalid("Only an operating lease can become a finance lease at a change.", "decision");
+        if (!b.decision) throw leaseInvalid("Say what the lease was until the change: a finance or an operating lease.", "decision");
         if ((vs[0]?.terms as { saleLeaseback?: unknown } | null)?.saleLeaseback) throw leaseInvalid("Changing the class of a sale and leaseback isn't built yet. Record this one outside Komputy for now.", "decision");
       }
       // the rate of the change isn't kept from the last decision: the engine looks it up again for the one saved now
       // checkedTo: the last agreed change this decision has looked at, so the lease asks again only after a later one (20.8)
       const agreed = vs.filter((x) => x.status === "approved" && ["modification", "term"].includes(x.event)).map((x) => x.n);
       const facts = {
-        ...rest, ...(changeFrom != null && { changeFrom, changeFairValue: changeFairValue ?? null }),
+        ...rest, ...(changeFrom != null && { changeFrom, changeFairValue: b.decision === "operating" ? (changeFairValue ?? null) : null }),
         ...(b.decision && agreed.length && { checkedTo: Math.max(...agreed) }),
       };
       const vals = { decision: b.decision, facts, rationale: b.rationale.trim(), decidedBy: u.id, decidedAt: new Date(), updatedAt: new Date() };

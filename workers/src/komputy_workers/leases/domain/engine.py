@@ -169,9 +169,9 @@ def build_cash_flows(t: dict[str, Any]) -> list[Flow]:
 # end of day) has at == date; one due at the end of a day (in arrears) has at == date + 1. Both kinds can share an
 # instant with a month end: rent in advance due on 1 December and rent in arrears for November are both at 1 December
 # 00:00. A month end sits between them, so each lands in the month it is due: November's arrears rent in November and
-# December's advance rent in December, still owed in November's closing liability. A segment boundary (commencement,
-# an event's effective date) sits after both, as before: a payment due on the day an event takes effect is paid under
-# the terms it replaces, and one due on the commencement date is paid at commencement.
+# December's advance rent in December, still owed in November's closing liability. The start of the lease sits after both
+# (BOUNDARY): rent due that day is paid at commencement. A change takes effect between them, like a month end: rent due
+# that day is paid on the new terms (Segment.opens).
 END_OF_DAY, MONTH_END, START_OF_DAY, BOUNDARY = 0, 1, 2, 3
 Point = tuple[str, int]
 
@@ -791,15 +791,16 @@ def exempt_expense(t: dict[str, Any], flows: list[Flow] | None = None) -> list[d
 
 def contract_flows(segs: list[dict[str, Any]]) -> list[Flow]:
     """What a lease pays under its contract, after its changes, on the balance sheet or expensed. The last terms already carry the earlier rents (amountSteps); a
-    lease that ended early pays what fell due before the day it ended, and the penalty for leaving."""
-    last = segs[-1]
+    lease that ended early pays what fell due before the day it ended, and the penalty for leaving. `since` on the first input: only
+    what is due from that day, the part of the contract that is a new agreement (IFRS for SMEs 20.8)."""
+    last, since = segs[-1], segs[0].get("since") or ""
     flows = build_cash_flows(last["terms"])
     if last.get("event") == "termination":
         flows = [f for f in flows if f.date < last["start"]]
         penalty = D(last.get("terminationPenalty"))
         if penalty:
             flows.append(Flow(last["start"], last["start"], penalty, "fixed", True))
-    return flows
+    return [f for f in flows if f.date >= since]
 
 
 def payments_due(segs: list[dict[str, Any]], start: str, days: int = 30) -> list[Flow]:
@@ -855,7 +856,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
 def exempt_chain_expense(segs: list[dict[str, Any]], until: str | None = None) -> list[dict[str, Any]]:
     """The journals of an expensed lease with its changes (see exempt_walk), up to `until`; one without changes is
     exempt_expense."""
-    if len(segs) == 1 and until is None and not segs[0].get("asPaid"):
+    if len(segs) == 1 and until is None and not segs[0].get("asPaid") and not segs[0].get("since"):
         return exempt_expense(segs[0]["terms"])
     out: list[dict[str, Any]] = []
     prev = ZERO

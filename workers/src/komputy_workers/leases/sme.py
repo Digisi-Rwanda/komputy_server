@@ -9,7 +9,10 @@ A change to an operating lease counts from its date: the revised agreement is a 
 IFRS Foundation's Module 20), so what is already expensed stays and the rest is spread over the term that is left. Section
 20 has no 12-month limit, so the IFRS 16 test on short-term leases doesn't apply. The class is looked at again then (20.8):
 when a reviewer says it is a finance lease from that date, the lease stops being an operating lease that day and goes onto
-the balance sheet with the payments still to be made. Komputy suggests it, and the books follow only the reviewer.
+the balance sheet with the payments still to be made. A finance lease can become an operating lease in the same way: the
+asset and what is owed come off the balance sheet that day, the difference is a gain or loss (11.36-11.38, 17.27-17.30),
+and the payments still to be made are expensed over the term that is left. Komputy suggests the class, and the books
+follow only the reviewer.
 
 Space sublet to someone else is an operating lease here: the SME keeps the risks and rewards of its own lease, whose
 accounting doesn't change, and the rent is income on a straight-line basis (20.25). A sublease that would itself be a
@@ -101,6 +104,34 @@ def change_index(chain: list[Any], row: Any) -> int | None:
     if n is None or slb_facts(chain[0].terms):
         return None
     return next((i for i, v in enumerate(chain) if i and v.n == int(n) and v.event in AGREED), None)
+
+
+def released_index(chain: list[Any], row: Any) -> int | None:
+    """Where a finance lease became an operating lease (20.8): as change_index, the other way round."""
+    if row is None or row.decision != "finance":
+        return None
+    return change_index(chain, SimpleNamespace(decision="operating", facts=row.facts))
+
+
+def released_inputs(chain: list[Any], k: int, facts: dict[str, Any], dc: str, cl: dict[str, Any] | None = None,
+                    index_too: bool = False) -> list[dict[str, Any]]:
+    """Engine inputs of the finance lease until its version k, where it ends: the asset and what is owed come off."""
+    past = chain[:k]
+    head = head_inputs([v for i, v in enumerate(past) if i == 0 or v.event != "index"] if not index_too else past)
+    head = capped_base(cl if cl is not None else {"facts": facts, "reasons": []}, chain[0], head, None, dc)
+    return [*head, {**head[-1], "start": chain[k].effective_date.isoformat(), "event": "termination", "scopeDecrease": None, "terminationPenalty": None}]
+
+
+def operating_inputs(chain: list[Any], row: Any) -> list[dict[str, Any]]:
+    """Engine inputs of an operating lease's expense: the whole lease, or the new agreement from the change that made a
+    finance lease an operating one, with the payments due from that day."""
+    from komputy_workers.leases.common import segment_inputs
+
+    k = released_index(chain, row)
+    if k is None:
+        return head_inputs(chain)
+    out = plain(segment_inputs([chain[0], *[v for v in chain[k:] if v.event not in SUBLEASE_EVENTS]])[1:])
+    return [{**out[0], "event": "initial", "since": out[0]["start"], "scopeDecrease": None, "asPaid": bool((row.facts or {}).get("inflationLinked"))}, *out[1:]]
 
 
 def flows_from(v: Any) -> tuple[str, list[Flow]]:
@@ -423,6 +454,25 @@ def capped_base(cl: dict[str, Any], first: Any, base: list[dict[str, Any]], sale
     return [{**base[0], "rate": str(capped)}, *base[1:]]
 
 
+def released_books(c: Any, whole: Any, ops: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(rows, journals) of a finance lease that became an operating lease. `c`: the finance lease, ended at the change;
+    `whole`: the same lease without that end. The asset still has to be put back as agreed at the end of the lease, so
+    its provision goes on unwinding. The months after the change have nothing else on the balance sheet."""
+    on, last = ops[0]["start"], ops[-1]
+    mk, end = month_key(on), month_key(last["start"] if last["event"] == "termination" else last["terms"]["endDate"])
+    unwind = {r["month"]: r["provisionUnwind"] for r in whole.rows if mk <= r["month"] <= end}
+    rows = [dict(r) for r in c.rows]
+    blank = {**{k: "0.00" for k in rows[-1]}, "segment": rows[-1]["segment"], "hasEvent": False}
+    while rows[-1]["month"] < end:
+        m = next_month_key(rows[-1]["month"])
+        rows.append({**blank, "month": m, "periodEnd": month_end(m)})
+    for r in rows:
+        if r["month"] >= mk:
+            r["provisionUnwind"] = unwind.get(r["month"], "0.00")
+    journals = [j for j in c.journals if j["kind"] != "unwind" or j["month"] < mk]
+    return rows, [*journals, *[j for j in whole.journals if j["kind"] == "unwind" and mk <= j["month"] <= end]]
+
+
 async def pinned(conn: Any, lease: Any, chain: list[Any], row: Any) -> Any:
     """The decision with the rate of the change it names: the company's rate on that day for the time left, kept from then
     on so that a later rate curve doesn't move the books."""
@@ -461,7 +511,8 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
     if slb_m:
         cl["saleLeaseback"] = slb_m
     k = change_index(chain, row) if cl["class"] == "operating" else None
-    if cl["class"] == "operating" and not slb_m:
+    out = released_index(chain, row)
+    if not slb_m:
         cl["changes"] = retest(chain, cl["facts"], guide, dc)
     if cl["class"] == "operating" and k is None:
         as_paid = cl["inflationLinked"]
@@ -475,11 +526,21 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
         cl |= {"changeFrom": chain[k].n, "changeDate": chain[k].effective_date.isoformat(), "changeRate": str(rate), "changeAtFairValue": at_fair_value}
         base = changed_inputs(chain, k, cl["facts"], dc)
         full = changed_inputs(chain, k, cl["facts"], dc, index_too=True)
+    elif out is not None:
+        cl |= {"changeFrom": chain[out].n, "changeDate": chain[out].effective_date.isoformat()}
+        base = released_inputs(chain, out, cl["facts"], dc, cl)
+        full = released_inputs(chain, out, cl["facts"], dc, index_too=True)
     else:
         base, full = capped_base(cl, first, base, sale, dc), head_inputs(chain)
         full[0] = base[0]
     c = compute(base, dc)
     rows, journals = [dict(r) for r in c.rows], list(c.journals)
+    treatment = "capitalised"
+    if out is not None:
+        ops = operating_inputs(chain, row)
+        rows, journals = released_books(c, compute(base[:-1], dc), ops)
+        journals += exempt_chain_expense(ops)
+        treatment = "operating_as_paid" if ops[0]["asPaid"] else "operating"
     if slb_m:  # 20.33: the profit is deferred over the lease term; the leased asset is measured as any finance lease
         extra, pl = slb_journals(slb_m, first.terms)
         journals += extra
@@ -495,7 +556,7 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
                 r["contingentRent"] = str(rent[r["month"]])
         journals += contingent_journals(rent)
     sublease.extend(rows, journals, sublet, first.terms["commencementDate"], dc, {})
-    return {"treatment": "capitalised", "classification": cl, "rows": rows, "journals": journals, "segments": [s.to_json() for s in c.segments], "ok": c.ok}
+    return {"treatment": treatment, "classification": cl, "rows": rows, "journals": journals, "segments": [s.to_json() for s in c.segments], "ok": c.ok}
 
 
 async def books_table(conn: Any) -> Any:

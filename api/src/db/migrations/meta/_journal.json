@@ -281,6 +281,13 @@
       "when": 1797431882449,
       "tag": "0039_change_day_rent",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797432735047,
+      "tag": "0040_sme_finance_to_operating",
+      "breakpoints": true
     }
   ]
 }

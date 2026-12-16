@@ -41,7 +41,7 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
         if not b["ok"]:
             raise invalid("The approved chain fails its integrity checks; nothing was saved.")
         rows, journals, segs = b["rows"], b["journals"], b["segments"]
-        treatment, classification, exempt = b["treatment"], b["classification"], b["treatment"] != "capitalised"
+        treatment, classification, exempt = b["treatment"], b["classification"], not rows  # a finance lease that became an operating lease keeps its schedule
     else:
         cks = sme.books_checksum(inputs, dc, fw, None)
         if exempt and (slb.facts(chain[0].terms) or {}).get("isSale"):  # an exempt leaseback (IFRS 16.5-6 with 100(a))

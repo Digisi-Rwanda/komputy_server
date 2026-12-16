@@ -571,3 +571,38 @@ async def test_the_nightly_check_knows_the_fingerprint_of_ifrs_for_smes_books(ti
     async with tenant_tx(tid) as c:
         await c.execute(bt.update().where(bt.c.lease_id == lid).values(chain_checksum="tampered"))
     assert await failed()
+
+
+async def test_a_finance_lease_that_becomes_operating_under_ifrs_for_smes(tid: str) -> None:
+    """20.8: the books end the finance lease at the change, the nightly check agrees, a later change is an operating
+    lease's, and the notes show both halves."""
+    from komputy_workers.leases.disclosures import notes
+    from komputy_workers.runtime.db import metadata
+
+    await setup(tid)
+    lid, vid = await approved_lease(tid), nid()
+    vt, bt, lt = table("lease_versions"), table("lease_books"), table("leases")
+    async with tenant_tx(tid) as c:
+        await c.execute(table("lease_entities").update().where(table("lease_entities").c.tenant_id == tid).values(framework="SMES"))
+        v = (await c.execute(select(vt).where(vt.c.lease_id == lid))).first()
+        terms = {**v.terms, "endDate": "2028-12-31"}
+        await c.execute(vt.insert().values(id=vid, tenant_id=tid, lease_id=lid, n=2, status="draft", event="modification", reason="Shorter", effective_date=date(2027, 7, 1),
+                                           terms=terms, assessment=v.assessment, rate=v.rate, comments=[], created_by=PREP))
+        await c.run_sync(lambda s: metadata.reflect(s, only=["lease_classifications"], extend_existing=True))
+        await c.execute(metadata.tables["lease_classifications"].insert().values(
+            lease_id=lid, tenant_id=tid, decision="finance", facts={"changeFrom": 2}, rationale="Given back early", decided_by=REV))
+    await approve(tid, vid, lid)
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(bt).where(bt.c.lease_id == lid))).first()
+        assert (b.treatment, b.exempt, b.classification["changeDate"]) == ("operating", False, "2027-07-01")
+        rows = {r["month"]: r for r in b.rows}
+        assert rows["2027-06"]["liabClosing"] != "0.00" and rows["2027-07"]["liabClosing"] == "0.00" and max(rows) == "2028-12"
+        assert not (await c.execute(select(lt.c.verification_failed).where(lt.c.id == lid))).scalar()
+        pack = await notes(c, tid, "2027-12")
+        before = await notes(c, tid, "2027-06")
+    note = {n["id"]: n for n in pack["notes"]}
+    pl = {r["label"]: r["values"][0] for r in note["pl"]["tables"][0]["rows"]}
+    assert pl["Operating lease payments recognised as an expense"] != "0.00" and pl["Depreciation of assets held under finance leases"] != "0.00"
+    assert (pack["leases"], pack["exemptLeases"], before["leases"], before["exemptLeases"]) == (0, 1, 1, 0)
+    assert note["operating"]["tables"][0]["rows"][-1]["values"] != ["0.00"]
