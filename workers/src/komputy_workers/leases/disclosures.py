@@ -428,6 +428,32 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     }
 
 
+def agreed_by(vs: list[Any], key: str) -> list[Any]:
+    """The approved versions of a lease in effect by the end of month `key`."""
+    return [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
+
+
+async def rows_at(conn: Any, lease: Any, b: Any, vs: list[Any], key: str, smes: bool) -> list[dict[str, Any]]:
+    """The schedule as it stood at the end of month `key`: the payments still to come are those agreed by then. A change
+    that takes effect later (a rent rise in January, when December's notes are drawn up) isn't part of what was owed."""
+    from komputy_workers.leases import sme
+    from komputy_workers.leases.common import day_count, exemption_of, segment_inputs
+    from komputy_workers.leases.domain.engine import compute
+
+    rows = sorted(b.rows or [], key=lambda r: r["month"])
+    agreed = agreed_by(vs, key)
+    if not rows or len(agreed) == len(vs):
+        return rows
+    dc = await day_count(conn, lease.tenant_id)
+    if smes:
+        then = (await sme.sme_books(conn, agreed, await sme.decision_of(conn, lease.tenant_id, lease.id), dc))["rows"]
+    elif exemption_of(agreed[-1].assessment) != "none":  # expensed until then: it had no schedule
+        then = []
+    else:
+        then = compute(segment_inputs(agreed), dc).rows
+    return [r for r in rows if r["month"] <= key] + [r for r in then if r["month"] > key]
+
+
 async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]:
     from datetime import date
 
@@ -541,7 +567,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
                     paid[f.date[:7]] += f.amount
         if exempt or released:
             # as agreed at the period end: a change that takes effect later isn't a commitment yet (55)
-            agreed = [v for i, v in enumerate(vs) if i == 0 or (v.effective_date and v.effective_date.isoformat() <= month_end(key))]
+            agreed = agreed_by(vs, key)
             decided = SimpleNamespace(decision="finance", facts=b.classification["facts"] | {"changeFrom": since}) if released else None
             for f in contract_flows(sme.operating_inputs(agreed, decided) if released else segment_inputs(agreed)):
                 paid[f.date[:7]] += f.amount
@@ -551,8 +577,10 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
         if not exempt and not smes:  # Section 20's notes have no total cash outflow
             dc = dc or await day_count(conn, tenant_id)
             upfront = paid_at_start(segment_inputs(vs), dc)
-        rate = (last.rate or {}).get("value") if last.rate else None
-        rows, currency, fx_from, closing = sorted(b.rows or [], key=lambda r: r["month"]), lz.currency, None, Decimal(1)
+        # the rate of the day the lease came onto the balance sheet: a later change at another rate doesn't alter it
+        on = vs[mi] if mi and not treatment.startswith("operating") else first
+        rate = (on is not first and smes and b.classification.get("changeRate")) or (on.rate or {}).get("value")
+        rows, currency, fx_from, closing = await rows_at(conn, lz, b, vs, key, smes), lz.currency, None, Decimal(1)
         # a sublease signed to start after the period end is not in this period's notes (IFRS 16 Appendix A: from its commencement)
         # and one that ended early after it was still running then
         subs = [s if not s.get("ended") or s["ended"] <= month_end(key) else {k: v for k, v in s.items() if k not in ("ended", "endFee")}

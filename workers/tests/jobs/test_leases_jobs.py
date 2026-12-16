@@ -573,6 +573,30 @@ async def test_the_nightly_check_knows_the_fingerprint_of_ifrs_for_smes_books(ti
     assert await failed()
 
 
+async def test_notes_for_a_period_leave_out_a_change_that_takes_effect_after_it(tid: str) -> None:
+    from komputy_workers.leases.disclosures import notes
+    from komputy_workers.leases.reports import portfolio
+
+    await setup(tid)
+    lid, vid = await approved_lease(tid), nid()
+
+    async def tables() -> tuple[Any, Any]:
+        async with tenant_tx(tid) as c:
+            pack, p = await notes(c, tid, "2027-12"), await portfolio(c, tid, "2027-12")
+        assert "weighted average rate" in str(pack["notes"])
+        return pack["notes"], (p["totals"] if "totals" in p else {k: v for k, v in p.items() if k not in ("register", "leases")})
+
+    before = await tables()
+    async with tenant_tx(tid) as c:
+        vt = table("lease_versions")
+        v = (await c.execute(select(vt).where(vt.c.lease_id == lid))).first()
+        terms = {**v.terms, "paymentRule": {**v.terms["paymentRule"], "amountSteps": [{"from": "2028-01-15", "amount": "90000"}]}}
+        await c.execute(vt.insert().values(id=vid, tenant_id=tid, lease_id=lid, n=2, status="draft", event="modification", reason="More rent", effective_date=date(2028, 1, 15),
+                                           terms=terms, assessment=v.assessment, rate={**v.rate, "value": "0.2"}, comments=[], created_by=PREP))
+    await approve(tid, vid, lid)
+    assert await tables() == before
+
+
 async def test_a_finance_lease_that_becomes_operating_under_ifrs_for_smes(tid: str) -> None:
     """20.8: the books end the finance lease at the change, the nightly check agrees, a later change is an operating
     lease's, and the notes show both halves."""

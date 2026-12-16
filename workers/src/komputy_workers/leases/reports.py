@@ -71,6 +71,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
     from komputy_workers.leases.common import in_force, setup_versions
 
     functional = entity.currency if entity else ""
+    smes = bool(entity) and entity.framework == "SMES"
     fxv = in_force(await setup_versions(conn, tenant_id, "fx"), month_end(key))
     rates = fx.rates_of(fxv.data if fxv else None)
     untranslated: set[str] = set()
@@ -92,7 +93,7 @@ async def portfolio(conn: Any, tenant_id: str, period: str | None) -> dict[str, 
         src = approved[-1] if approved else latest
         terms = src.terms if src else {}
         b = books.get(lz.id)
-        src_rows = b.rows if b else []
+        src_rows = await disclosures.rows_at(conn, lz, b, approved, key, smes) if b and approved else []
         if b and functional and lz.currency != functional and src_rows:  # IAS 21: shown in the functional currency
             t_rows = fx.functional_rows(b.journals or [], src_rows, rates.get(lz.currency, {}), key, lz.currency)
             if t_rows is None:
