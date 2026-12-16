@@ -6,9 +6,9 @@ from typing import Any
 from sqlalchemy import select
 
 from komputy_workers.contracts import LeasesAlertsDataPayload, LeasesVerifyBooksPayload
-from komputy_workers.leases.common import checksum, day_count, notify, segment_inputs
+from komputy_workers.leases import sme
+from komputy_workers.leases.common import day_count, notify, segment_inputs
 from komputy_workers.leases.domain.dates import month_end
-from komputy_workers.leases.domain.engine import ENGINE_VERSION
 from komputy_workers.runtime.db import system_tx, table
 from komputy_workers.runtime.registry import JobContext, job
 
@@ -20,6 +20,7 @@ async def verify_books(payload: LeasesVerifyBooksPayload, ctx: JobContext) -> di
     flagged = checked = 0
     async with system_tx() as conn:
         dcs: dict[str, str] = {}
+        fws: dict[str, str] = {}
         for books in (await conn.execute(select(bt))).all():
             checked += 1
             chain = list(
@@ -31,9 +32,10 @@ async def verify_books(payload: LeasesVerifyBooksPayload, ctx: JobContext) -> di
             )
             if books.tenant_id not in dcs:
                 dcs[books.tenant_id] = await day_count(conn, books.tenant_id)
-            expected = checksum(
-                {"inputs": segment_inputs(chain), "dayCount": dcs[books.tenant_id], "engine": ENGINE_VERSION}
-            )
+                fws[books.tenant_id] = await sme.framework_of(conn, books.tenant_id)
+            fw = fws[books.tenant_id]
+            row = await sme.decision_of(conn, books.tenant_id, books.lease_id) if fw == sme.SMES else None
+            expected = sme.books_checksum(segment_inputs(chain), dcs[books.tenant_id], fw, row)
             lz = (await conn.execute(select(lt).where(lt.c.id == books.lease_id))).first()
             bad = expected != books.chain_checksum
             if lz and lz.verification_failed != bad:

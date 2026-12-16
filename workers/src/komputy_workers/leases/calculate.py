@@ -36,15 +36,14 @@ async def write_books(conn: Any, lease: Any, chain: list[Any], dc: str) -> int:
     treatment, classification = ("expensed" if exempt else "capitalised"), None
     if fw == sme.SMES:  # IFRS for SMEs Section 20: finance or operating
         row = await sme.pinned(conn, lease, chain, await sme.decision_of(conn, lease.tenant_id, lease.id))
-        cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION, "framework": fw,
-                        "sme": [row.decision, row.facts] if row is not None else None})
+        cks = sme.books_checksum(inputs, dc, fw, row)
         b = await sme.sme_books(conn, chain, row, dc)
         if not b["ok"]:
             raise invalid("The approved chain fails its integrity checks; nothing was saved.")
         rows, journals, segs = b["rows"], b["journals"], b["segments"]
         treatment, classification, exempt = b["treatment"], b["classification"], b["treatment"] != "capitalised"
     else:
-        cks = checksum({"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION})
+        cks = sme.books_checksum(inputs, dc, fw, None)
         if exempt and (slb.facts(chain[0].terms) or {}).get("isSale"):  # an exempt leaseback (IFRS 16.5-6 with 100(a))
             sl, journals = slb.exempt_books(chain[0].terms, chain[-1].terms, D(inputs[0]["rate"]), dc)
             rows, segs = [], [{"slb": sl.to_json()}]

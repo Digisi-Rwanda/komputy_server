@@ -274,6 +274,13 @@
       "when": 1797430611908,
       "tag": "0038_impairment",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797431882449,
+      "tag": "0039_change_day_rent",
+      "breakpoints": true
     }
   ]
 }

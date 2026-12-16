@@ -382,6 +382,17 @@ async def framework_of(conn: Any, tenant_id: str) -> str:
     return (await conn.execute(select(et.c.framework).where(et.c.tenant_id == tenant_id))).scalar() or "IFRS16"
 
 
+def books_checksum(inputs: list[dict[str, Any]], dc: str, fw: str, row: Any) -> str:
+    """The fingerprint stored with a lease's books. The nightly check works it out again, so both use this."""
+    from komputy_workers.leases.common import checksum
+    from komputy_workers.leases.domain.engine import ENGINE_VERSION
+
+    key: dict[str, Any] = {"inputs": inputs, "dayCount": dc, "engine": ENGINE_VERSION}
+    if fw == SMES:
+        key |= {"framework": fw, "sme": [row.decision, row.facts] if row is not None else None}
+    return checksum(key)
+
+
 async def decision_of(conn: Any, tenant_id: str, lease_id: str) -> Any:
     from sqlalchemy import select, text
 

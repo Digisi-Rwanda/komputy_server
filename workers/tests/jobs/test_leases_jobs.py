@@ -552,3 +552,22 @@ async def test_scheduled_jobs(tid: str) -> None:
         assert (
             await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))
         ).scalar()
+
+
+async def test_the_nightly_check_knows_the_fingerprint_of_ifrs_for_smes_books(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid)
+    async with tenant_tx(tid) as c:
+        await c.execute(table("lease_entities").update().where(table("lease_entities").c.tenant_id == tid).values(framework="SMES"))
+    await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=None, mode="books", requestedBy=REV)
+    lt, bt = table("leases"), table("lease_books")
+
+    async def failed() -> bool:
+        await run(verify_books, "leases.verify_books", "")
+        async with tenant_tx(tid) as c:
+            return (await c.execute(select(lt.c.verification_failed).where(lt.c.id == lid))).scalar()
+
+    assert not await failed()
+    async with tenant_tx(tid) as c:
+        await c.execute(bt.update().where(bt.c.lease_id == lid).values(chain_checksum="tampered"))
+    assert await failed()

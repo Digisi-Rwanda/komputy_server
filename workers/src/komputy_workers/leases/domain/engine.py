@@ -235,6 +235,10 @@ class Segment:
     moved: bool = False  # segment 0 of a lease that was expensed until then (put_on_balance)
     impairment: Decimal = ZERO  # written off the asset when the segment starts (IAS 36); negative: an earlier loss taken back
     impairment_functional: Decimal | None = None  # the same in the functional currency, for a lease in another one
+    # What the segment starts after on its first day. At commencement the rent due that day is in the asset (24(b)), so it
+    # starts after it. A change starts before it: a new rent from 1 July is the rent paid in advance on 1 July, and a lease
+    # ended from then owes no July rent. Rent in arrears up to the day before stays on the old terms.
+    opens: int = BOUNDARY
     dep_from: str = ""  # the asset's carrying amount R0 is at this instant; "" = at the start
     _idx: tuple[list[Point], list[Decimal]] | None = field(default=None, repr=False)
 
@@ -272,7 +276,7 @@ def _liability_at(seg: Segment, s: str | Point, comm: str, dc: str) -> Decimal:
                 suffix[i] = suffix[i + 1] + w[i]
             seg._idx = ([pos(f) for f in flows], suffix)
         keys, suffix = seg._idx
-        pt = max(s if isinstance(s, tuple) else (s, BOUNDARY), (seg.start, BOUNDARY))
+        pt = max(s if isinstance(s, tuple) else (s, BOUNDARY), (seg.start, seg.opens))
         lo = bisect.bisect_right(keys, pt)
         return suffix[lo] * (ONE + seg.rate) ** tau(comm, pt[0], dc)
 
@@ -320,10 +324,11 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
         for i, inp in enumerate(inputs):
             t, ev = inp["terms"], inp["event"]
             rate = out[-1].rate if ev == "impairment" and out else D(inp["rate"])
+            opens = BOUNDARY if inp["start"] == comm else MONTH_END  # see Segment.opens
             flows = (
                 []
                 if ev == "termination"
-                else [f for f in build_cash_flows(t) if i == 0 or f.at > inp["start"]]
+                else [f for f in build_cash_flows(t) if i == 0 or pos(f) > (inp["start"], opens)]
             )
             sale = None
             if i == 0:  # a sale and leaseback: the financing's share of the rent never reaches the lease
@@ -359,7 +364,8 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
                 out.append(seg)
                 continue
             prev = out[i - 1]
-            seg.liab_before = _liability_at(prev, inp["start"], comm, day_count)
+            seg.opens = opens
+            seg.liab_before = _liability_at(prev, (inp["start"], opens), comm, day_count)
             seg.rou_before = _rou_at(prev, inp["start"], comm, day_count)
             f = ONE if ev == "termination" else D(inp.get("scopeDecrease"))
             # a finance sublease passes on part of the right-of-use asset; the head lease's liability stays (B58(b))
@@ -372,7 +378,8 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
             seg.penalty = D(inp.get("terminationPenalty"))
             gain = seg.derec_liab - seg.penalty - (ZERO if ev in SUBLEASE_EVENTS else seg.derec_rou)  # sublease.py books its gain
             seg.L0 = (
-                ZERO if ev == "termination" else pv_at(flows, inp["start"], rate, comm, day_count)
+                ZERO if ev == "termination"
+                else pv_at(flows, inp["start"], rate, comm, day_count) + sum((f.amount for f in flows if f.at == inp["start"]), ZERO)
             )
             seg.liab_adj = (
                 ZERO if ev == "termination" else seg.L0 - (seg.liab_before - seg.derec_liab)
@@ -452,7 +459,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                 d1 = _min(m_end, (segs[i + 1].dep_from or seg_end) if i + 1 < len(segs) else final)
                 if d0 < d1:
                     row["depreciation"] += _rou_at(seg, d0, comm, day_count) - _rou_at(seg, d1, comm, day_count)
-                a, b = max(p_start, (seg.start, BOUNDARY)), min(p_end, (seg_end, BOUNDARY))
+                a, b = max(p_start, (seg.start, seg.opens)), min(p_end, (seg_end, MONTH_END if i + 1 < len(segs) else BOUNDARY))
                 if a >= b:
                     continue
                 row["segment"] = i

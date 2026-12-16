@@ -10,7 +10,7 @@ import pytest
 
 from komputy_workers.leases.domain import sublease
 from komputy_workers.leases.domain.dates import add_days, add_months
-from komputy_workers.leases.domain.engine import build_cash_flows, compute
+from komputy_workers.leases.domain.engine import build_cash_flows, compute, contract_flows, paid_at_start
 
 D = Decimal
 
@@ -63,7 +63,7 @@ def test_every_payment_lands_in_the_month_of_its_due_date_as_month_end_close_exp
     assert {r["month"]: D(r["payments"]) for r in c.rows if D(r["payments"])} == {m: v for m, v in due.items() if v}
 
 
-def test_an_event_on_the_first_pays_that_days_rent_on_the_old_terms_in_the_events_month():
+def test_an_event_on_the_first_pays_that_days_rent_on_the_new_terms():
     old = terms("2027-01-01", 24, "1000", "monthly", "advance")
     new = copy.deepcopy(old)
     new["paymentRule"]["amount"] = "1200"
@@ -73,9 +73,63 @@ def test_an_event_on_the_first_pays_that_days_rent_on_the_old_terms_in_the_event
     ], "periodic")
     assert c.ok, [k for k in c.checks if not k["ok"]]
     assert row(c, "2027-06")["payments"] == "1000.00" and not row(c, "2027-06")["hasEvent"]
-    assert row(c, "2027-07")["payments"] == "1000.00" and row(c, "2027-07")["hasEvent"]
+    assert row(c, "2027-07")["payments"] == "1200.00" and row(c, "2027-07")["hasEvent"]
     assert row(c, "2027-08")["payments"] == "1200.00"
     assert c.rows[-1]["liabClosing"] == "0.00"
+
+
+CHANGES = {
+    "index": lambda t, on: t["paymentRule"].update(amountSteps=[{"from": on, "amount": "1600"}]),
+    "modification": lambda t, on: t["paymentRule"].update(amountSteps=[{"from": on, "amount": "700"}]),
+    "term": lambda t, on: t.update(endDate="2028-06-30"),
+    "termination": lambda t, on: None,
+}
+
+
+@pytest.mark.parametrize("day_count", ["periodic", "actual365"])
+@pytest.mark.parametrize("event", list(CHANGES))
+@pytest.mark.parametrize("on", ["2027-06-30", "2027-07-01", "2027-07-02", "2027-07-15"])
+@pytest.mark.parametrize("comm", ["2026-01-01", "2026-01-15"])
+@pytest.mark.parametrize(("frequency", "timing"), [("monthly", "advance"), ("monthly", "arrears"), ("quarterly", "advance")])
+def test_the_schedule_pays_what_the_contract_says_whatever_day_a_change_takes_effect(frequency, timing, comm, on, event, day_count):
+    old = terms(comm, 36, "1000", frequency, timing)
+    new = copy.deepcopy(old)
+    CHANGES[event](new, on)
+    inputs = [{"start": comm, "terms": old, "rate": "0.08", "event": "initial"}, {"start": on, "terms": new, "rate": "0.08", "event": event}]
+    c = compute(inputs, day_count)
+    assert c.ok, [k for k in c.checks if not k["ok"]]
+    due: dict[str, Decimal] = {}
+    for f in contract_flows(inputs):
+        due[f.date[:7]] = due.get(f.date[:7], Decimal(0)) + f.amount
+    paid = paid_at_start(inputs, day_count)
+    for r in c.rows:
+        paid[r["month"]] = paid.get(r["month"], Decimal(0)) + Decimal(r["payments"])
+    assert {m: v for m, v in paid.items() if v} == {m: v for m, v in due.items() if v}
+    assert c.rows[-1]["liabClosing"] == "0.00" and c.rows[-1]["rouClosing"] == "0.00"
+
+
+def test_a_lease_that_ends_on_the_day_rent_is_due_derecognises_that_rent_too():
+    t = terms("2026-01-01", 36, "1000", "monthly", "advance")
+    start = {"start": "2026-01-01", "terms": t, "rate": "0.08", "event": "initial"}
+    before = compute([start], "periodic")
+    c = compute([start, {"start": "2027-07-01", "terms": t, "rate": "0.08", "event": "termination"}], "periodic")
+    july = row(c, "2027-07")
+    assert july["payments"] == "0.00" and july["interest"] == "0.00"
+    assert july["derecognised"] == row(before, "2027-06")["liabClosing"]  # all that was owed at the end of June
+
+
+def test_changes_one_after_another_on_the_same_due_day_pay_that_rent_once():
+    t0 = terms("2026-01-01", 36, "1000", "monthly", "advance")
+    t1, t2 = copy.deepcopy(t0), copy.deepcopy(t0)
+    t1["paymentRule"]["amountSteps"] = [{"from": "2027-07-01", "amount": "1200"}]
+    t2["paymentRule"]["amountSteps"] = [{"from": "2027-07-01", "amount": "1500"}]
+    c = compute([
+        {"start": "2026-01-01", "terms": t0, "rate": "0.08", "event": "initial"},
+        {"start": "2027-07-01", "terms": t1, "rate": "0.08", "event": "index"},
+        {"start": "2027-07-01", "terms": t2, "rate": "0.08", "event": "modification"},
+    ], "periodic")
+    assert c.ok, [k for k in c.checks if not k["ok"]]
+    assert row(c, "2027-07")["payments"] == "1500.00" and c.rows[-1]["liabClosing"] == "0.00"
 
 
 def test_a_sublease_paid_in_advance_receives_each_months_rent_in_that_month():
