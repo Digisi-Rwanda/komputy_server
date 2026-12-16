@@ -205,17 +205,24 @@ def head_inputs(chain: list[Any]) -> list[dict[str, Any]]:
     it as it was."""
     from komputy_workers.leases.common import segment_inputs
 
-    return _own(segment_inputs([v for v in chain if v.event not in SUBLEASE_EVENTS]))
+    return plain(segment_inputs([v for v in chain if v.event not in SUBLEASE_EVENTS]))
 
 
 def with_change(chain: list[Any], v: Any, row: Any = None, dc: str = "periodic") -> list[dict[str, Any]]:
     """Engine inputs to measure one change to a finance lease: earlier index changes never reached its liability."""
     from komputy_workers.leases.common import segment_inputs
 
+    return [*own_inputs(chain, row, dc), *plain(segment_inputs([chain[-1], v]))[1:]]
+
+
+def own_inputs(chain: list[Any], row: Any = None, dc: str = "periodic") -> list[dict[str, Any]]:
+    """Engine inputs of a finance lease as its books have it: at the fair value's rate when that caps it (20.9), or from
+    the change that made it a finance lease (20.8)."""
     k = change_index(chain, row)
-    if k is None:
-        return _own(segment_inputs([*base_chain(chain), v]))
-    return [*changed_inputs(chain, k, row.facts, dc), *_own(segment_inputs([chain[k], v]))[1:]]
+    if k is not None:
+        return changed_inputs(chain, k, row.facts, dc)
+    facts = dict((row.facts or {}) if row is not None else {})
+    return capped_base({"facts": facts, "reasons": []}, chain[0], head_inputs(base_chain(chain)), slb_facts(chain[0].terms), dc)
 
 
 def changed_inputs(chain: list[Any], k: int, facts: dict[str, Any], dc: str, index_too: bool = False) -> list[dict[str, Any]]:
@@ -241,7 +248,8 @@ def change_rate(v: Any, facts: dict[str, Any], dc: str) -> tuple[Decimal, bool]:
     return (rate, False) if capped is None else (capped, True)
 
 
-def _own(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def plain(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Engine inputs as Section 20 sees them: without the IFRS 16 sale and leaseback, and without subleases."""
     return [{**x, "terms": {k: v for k, v in x["terms"].items() if k != "subleases"}} if x["terms"].get("subleases") else x for x in without_slb(inputs)]
 
 

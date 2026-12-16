@@ -448,7 +448,8 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
         elif prev:
             prev_start = prev.effective_date.isoformat() if len(ch) > 1 else prev.terms["commencementDate"]
             # the whole space can go back on the day a sublease of it ends
-            if eff < prev_start or (eff == prev_start and prev.event != "sublease_end"):
+            # and an asset tested at the close of a day can have had another change that day
+            if eff < prev_start or (eff == prev_start and prev.event != "sublease_end" and (v.event != "impairment" or prev.event == "impairment")):
                 e["effectiveDate"] = "Must be after the previous version's effective date."
             if eff > prev.terms["endDate"]:
                 e["effectiveDate"] = "Must be within the lease term."

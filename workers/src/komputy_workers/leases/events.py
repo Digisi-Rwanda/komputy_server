@@ -3,20 +3,23 @@ from datetime import date
 from typing import Any
 
 from komputy_workers.contracts import LeasesEventPreviewPayload
-from komputy_workers.leases import rules, sme
+from komputy_workers.leases import fx, rules, sme
 from komputy_workers.leases.common import (
     D,
     chain_of,
     day_count,
+    entity_of,
     exemption_of,
+    in_force,
     load,
     revised_rate,
     segment_inputs,
+    setup_versions,
     short_term_errors,
     validate_version,
     version_ns,
 )
-from komputy_workers.leases.domain import sublease
+from komputy_workers.leases.domain import impairment, sublease
 from komputy_workers.leases.domain.dates import is_iso_date, month_key
 from komputy_workers.leases.domain.engine import compute, exempt_impact, s2
 from komputy_workers.runtime.db import tenant_tx
@@ -156,6 +159,8 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
             return {**empty, "errors": {"event": "This lease isn't approved yet. Edit the draft instead."}}
         if ch[-1].event == "termination":
             return {**empty, "errors": {"event": "This lease has already ended."}}
+        if (payload.event or {}).get("event") == impairment.EVENT:
+            return await impairment_preview(conn, payload, lease, vs)
         if await sme.framework_of(conn, payload.tenantId) == sme.SMES:
             return await smes_preview(conn, payload, lease, vs)
         major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
@@ -228,6 +233,59 @@ async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any
         keep = {"L0": seg["liabBefore"], "R0": seg["rouBefore"], "liabAdj": "0.00", "rouAdj": "0.00", "derecLiab": "0.00", "derecRou": "0.00", "gainLoss": "0.00"}
         return {**out, "ok": c.ok, "segment": {**seg, **keep}}
     return {**out, "ok": c.ok, "segment": seg, "journals": [j for j in c.journals if j["month"] == month and j["kind"] in ("remeasurement", "derecognition")]}
+
+
+async def impairment_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any, vs: list[Any]) -> dict[str, Any]:
+    """The leased asset is worth less than its carrying amount, or an earlier loss is taken back (IFRS 16.33, IAS 36;
+    IFRS for SMEs 20.12, Section 27). Nothing changes in what is owed."""
+    empty = {"ok": False, "segment": None, "journals": [], "draft": None}
+    ch, ev, dc = chain_of(vs), payload.event or {}, await day_count(conn, payload.tenantId)
+    last, eff = ch[-1], ev.get("effectiveDate") or ""
+    if not is_iso_date(eff):
+        return {**empty, "errors": {"effectiveDate": "Choose the date you tested the asset on."}}
+    since = last.effective_date.isoformat() if len(ch) > 1 else last.terms["commencementDate"]
+    if eff < since:
+        return {**empty, "errors": {"effectiveDate": f"The lease last changed on {since}. Choose that day or a later one."}}
+    if eff > last.terms["endDate"]:
+        return {**empty, "errors": {"effectiveDate": "Must be within the lease term."}}
+    smes = await sme.framework_of(conn, payload.tenantId) == sme.SMES
+    if smes:
+        treatment = await sme.treatment_of(conn, lease.id)
+        if treatment.startswith("operating") if treatment else exemption_of(last.assessment) != "none":
+            return {**empty, "errors": {"event": "This is an operating lease: its rent is expensed and there is no asset on the balance sheet to write down (IFRS for SMEs 20.15)."}}
+        base = sme.own_inputs(ch, await sme.decision_of(conn, payload.tenantId, lease.id), dc)
+    else:
+        if exemption_of(last.assessment) != "none":
+            return {**empty, "errors": {"event": "This lease is expensed, so there is no asset on the balance sheet to write down (IFRS 16.6)."}}
+        base = segment_inputs(ch)
+    ent = await entity_of(conn, payload.tenantId)
+    functional = (ent.currency if ent else "") or lease.currency
+    rate = None
+    if lease.currency != functional:  # the asset is in the books at its historical rate, so what it is worth is compared there
+        fxv = in_force(await setup_versions(conn, payload.tenantId, "fx"))
+        rates = fx.rates_of(fxv.data if fxv else None).get(lease.currency, {})
+
+        def rate(inputs: list[dict[str, Any]]) -> Any:
+            return fx.asset_rate(compute(inputs, dc).journals, rates, month_key(eff), lease.currency)
+    try:
+        rec, errs = impairment.measure(ev.get("impairment") or {}, base, eff, dc, rate, functional)
+    except fx.MissingRate as e:
+        return {**empty, "errors": {"impairment": f"This lease is in {e.currency} and your books are in {functional}. Add the {e.currency} rate for {e.month} in Settings first."}}
+    if rec is None:
+        return {**empty, "errors": errs}
+    terms = copy.deepcopy(last.terms)
+    terms["impairments"] = [*(terms.get("impairments") or []), rec]
+    v = version_ns(n=len(vs) + 1, event=impairment.EVENT, effective_date=date.fromisoformat(eff), reason=(ev.get("reason") or "").strip(),
+                   terms=terms, assessment=copy.deepcopy(last.assessment), rate=last.rate)
+    errs = await validate_version(conn, lease, v, vs)
+    if errs:
+        return {**empty, "errors": errs}
+    mine = segment_inputs([last, v])[1:]
+    c = compute([*base, *(sme.plain(mine) if smes else mine)], dc)
+    return {
+        "errors": {}, "ok": c.ok, "segment": c.segments[-1].to_json(), "draft": draft_of(v), "impairment": rec,
+        "journals": [j for j in c.journals if j["month"] == month_key(eff) and j["kind"] == "impairment"],
+    }
 
 
 def end_preview(rows: list[dict[str, Any]], v: Any) -> dict[str, Any]:

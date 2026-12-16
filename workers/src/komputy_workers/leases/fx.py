@@ -24,10 +24,11 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
+from komputy_workers.leases.domain.dates import add_months, month_key
 from komputy_workers.leases.domain.engine import ZERO, D, r2, s2
 
 MONETARY = ("lease_liability", "restoration_provision", "slb_financing", "sublease_receivable", "sublease_accrued")  # financing and receivables are financial items
-HISTORICAL = ("rou_accdep", "depreciation_expense")
+HISTORICAL = ("rou_accdep", "depreciation_expense", "impairment_loss")
 DEFERRED = ("slb_deferred_gain", "slb_deferred_loss")  # IFRS for SMEs: deferred income, non-monetary, released as recognised
 FX_ACCOUNT = "fx_gain_loss"
 Rates = dict[str, tuple[Decimal, Decimal]]  # month -> (closing, average)
@@ -100,7 +101,16 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
             entries[j["kind"]].append(j)
         for kind, group in entries.items():
             tl = []
-            for j in group:
+            if kind == "impairment" and all(j.get("functional") not in (None, "") for j in group):
+                # measured in the functional currency; written off entirely, the asset leaves at exactly what is left of it
+                gone = fc["rou_cost"] + fc["rou_accdep"] + sum((_signed(j) for j in group if j["account"] == "rou_accdep"), ZERO) <= 0
+                for j in group:
+                    amount = (fn["rou_cost"] + fn["rou_accdep"]) if gone else abs(D(j["functional"]))
+                    tl.append(_line(j, j["account"], amount if _signed(j) > 0 else -amount))
+                group_left: list[dict[str, Any]] = []
+            else:
+                group_left = group
+            for j in group_left:
                 acc, signed = j["account"], _signed(j)
                 if j.get("functional") not in (None, ""):  # carried at its amount in the functional currency (the asset sold)
                     tl.append(_line(j, acc, D(j["functional"])))
@@ -139,6 +149,21 @@ def translate(journals: list[dict[str, Any]], rates: Rates, through: str, curren
     return out
 
 
+def asset_rate(journals: list[dict[str, Any]], rates: Rates, month: str, currency: str = "") -> Decimal:
+    """The functional currency in the books for each unit of the right-of-use asset in the lease's currency: its
+    historical rate, which depreciation and impairment leave as it is. From the month before when `month` has no rate yet
+    (an asset that only comes on in `month` needs it). 0 when nothing is left of the asset."""
+    net = [j for j in journals if j["account"] in ("rou_cost", "rou_accdep")]
+    first = min((j["month"] for j in net), default="")
+    for m in (month, month_key(add_months(f"{month}-01", -1))):
+        if not first or m < first or (m == month and m not in rates and first < m):
+            continue
+        fc = sum((_signed(j) for j in net if j["month"] <= m), ZERO)
+        if fc > 0:
+            return sum((_signed(j) for j in translate(journals, rates, m, currency) if j["account"] in ("rou_cost", "rou_accdep")), ZERO) / fc
+    return ZERO
+
+
 def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], through: str, closing: Decimal) -> list[dict[str, Any]]:
     """Schedule rows in the functional currency for the notes: months through `through` from the translated journals,
     later months (maturity, current portion) at the closing rate of `through`."""
@@ -149,6 +174,7 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
     liab = rou = fin = deferred = ZERO
     has_slb, has_def = any("slbClosing" in r for r in rows), any("slbDeferred" in r for r in rows)
     has_sub = any("subleaseNetInvestment" in r for r in rows)
+    written = any("impairment" in r for r in rows)
     ni = accrued = ZERO
     for r in rows:
         m = r["month"]
@@ -182,6 +208,8 @@ def rows_from(journals: list[dict[str, Any]], rows: list[dict[str, Any]], throug
                 "subleaseReturned": s2(-g[("sublease_end", "sublease_receivable")]), "subleaseEndFee": s2(g[("sublease_end", "sublease_cash")]),
                 "subleaseNetInvestment": s2(ni), "subleaseAccrued": s2(accrued),
             }
+        if written:
+            slb_cols["impairment"] = s2(-g[("impairment", "rou_accdep")])
         out.append({**slb_cols,
             "month": m, "periodEnd": r["periodEnd"], "segment": r.get("segment", 0), "hasEvent": r.get("hasEvent", False),
             "liabOpening": s2(o_l), "liabClosing": s2(liab), "rouOpening": s2(o_r), "rouClosing": s2(rou),

@@ -73,6 +73,12 @@
           "object",
           "null"
         ]
+      },
+      "impairment": {
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [

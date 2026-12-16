@@ -144,6 +144,9 @@ def _window(leases: list[dict], start: str, end: str) -> dict[str, Any]:
             for k in ("subleaseIncome", "subleaseFinanceIncome", "subleaseGain", "subleaseAdditions", "subleaseFinanceReceipts", "subleaseOperatingReceipts", "subleaseFxDiff", "subleaseReturned"):
                 sub[k] += _d(r.get(k))
             c["depreciation"] += _d(r.get("depreciation"))
+            imp = _d(r.get("impairment"))  # IAS 36.126: losses and losses taken back are shown apart
+            c["impaired" if imp > 0 else "restored"] += abs(imp)
+            pl["impaired" if imp > 0 else "restored"] += abs(imp)
             for k in ("additions", "interest", "payments"):
                 liab[k] += _d(r.get(k))
             liab["modifications"] += _d(r.get("remeasurement")) - _d(r.get("derecognised"))
@@ -194,6 +197,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     rou_tables = []
     any_sublet = any(x.get("sublet") for w in (now, before) for x in w["rou"].values())
     any_back = any(x.get("returned") for w in (now, before) for x in w["rou"].values())
+    any_impaired, any_restored = (any(w["pl"][k] for w in (now, before)) for k in ("impaired", "restored"))
     for title, w in ((cols[0], now), (cols[1], before)):
         rc = [w["rou"].get(c) or defaultdict(lambda: D0) for c in classes]
         tot = lambda k, rc=rc: sum((x[k] for x in rc), D0)  # noqa: E731
@@ -204,6 +208,8 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
                 _row("Additions", *[x["additions"] for x in rc], tot("additions")),
                 _row("Modifications and remeasurements", *[x["modifications"] for x in rc], tot("modifications")),
                 _row("Depreciation", *[-x["depreciation"] for x in rc], -tot("depreciation")),
+                *([_row("Impairment losses", *[-x["impaired"] for x in rc], -tot("impaired"))] if any_impaired else []),
+                *([_row("Impairment losses reversed", *[x["restored"] for x in rc], tot("restored"))] if any_restored else []),
                 *([_row("Passed to finance subleases", *[-x["sublet"] for x in rc], -tot("sublet"))] if any_sublet else []),
                 *([_row("Returned from finance subleases that ended early", *[x["returned"] for x in rc], tot("returned"))] if any_back else []),
                 _row("Closing carrying amount", *[x["closing"] for x in rc], tot("closing"), kind="total"),
@@ -232,6 +238,7 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
     pl_rows = [_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes]
     pl_rows += [
         _row("Depreciation of right-of-use assets", sum(dn.values(), D0), sum(db.values(), D0), kind="total"),
+        *impairment_pl(now, before),
         _row("Interest on lease liabilities", now["liab"]["interest"], before["liab"]["interest"]),
         _row("Short-term lease expense", now["pl"]["short_term"], before["pl"]["short_term"]),
         _row("Low-value lease expense", now["pl"]["low_value"], before["pl"]["low_value"]),
@@ -382,9 +389,14 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
         ], "tables": []},
         {"id": "judgements", "title": "Future cash outflows not in the liability", "refs": "IFRS 16.59(b)", "text": judgements, "tables": []},
     ]
+    impaired = impairment_note(leases, prior_from, end_date, currency, x18["categories"].get("impairment", "operating") if applies18 and x18 else None)
+    if impaired:
+        notes.insert(2, impaired)
+        policy.append("When there is a sign that a right-of-use asset may be worth less than its carrying amount, the company estimates its recoverable amount: the higher of its value in use and its fair value "
+                      "less costs of disposal. The asset is written down to it and the loss is an expense. A loss is taken back when the estimate improves, up to what the asset would have stood at without it (IFRS 16.33, IAS 36).")
     slb_note = sale_leaseback_note(leases, prior_from, end_date, currency)
     if slb_note:
-        notes.insert(4, slb_note)
+        notes.insert(notes.index(next(n for n in notes if n["id"] == "pl")) + 1, slb_note)
     from_smes = [f"{lz['code']} ({s['sublessee']})" for lz in leases for s in (lz.get("subleases") or []) if s.get("framework") == "SMES"]
     if from_smes:
         warnings.append(f"Recorded while the company was on IFRS for SMEs, so never classified under IFRS 16.B58: the sublease of {', '.join(from_smes)}. Check whether each is a finance or an operating lease.")
@@ -405,6 +417,8 @@ def build(leases: list[dict], key: str, fy_start: int, currency: str, policies: 
             "status": "included" if where in have else "manual",
             "note": "" if where in have else ("Add from your own records" if where == "" else "Komputy doesn't cover this item yet"),
         })
+    if impaired:
+        checklist.append({"item": "impairment", "label": "Impairment of right-of-use assets: losses, losses taken back and what led to them", "refs": "IAS 36.126, 130", "status": "included", "note": ""})
     checklist += checklist18(x18, applies18)
     return {
         "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency, "framework": "IFRS",
@@ -579,6 +593,8 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             "exempt": exempt, "was": was, "moved": moved, "rows": rows, "expense": dict(expense), "paid": dict(paid), "upfront": upfront, "slbGain": dict(slb_gain), "slbInterest": dict(slb_int), "slbOwed": owed, "fxPaid": dict(fx_paid.get(lz.id, {})), "variable": dict(variable.get(lz.id, {})),
             "rate": _d(rate) if rate not in (None, "") else None, "commencement": (first.terms or {}).get("commencementDate"),
             "options": a.get("options") or [], "indexLinked": any(v.id in indexed_versions for v in vs),
+            "impairments": [{**x, "reason": next((v.reason for v in vs if v.event == "impairment" and v.effective_date.isoformat() == x["date"]), "")}
+                            for x in (last.terms or {}).get("impairments") or []],
             "slb": ((b.segments or [{}])[0] or {}).get("slb"), "subleases": subs, "subFuture": sub_future, "subIncome": sub_income, "subReceived": sub_received,
             "classification": getattr(b, "classification", None),
         })
@@ -656,6 +672,8 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
     pl = {"columns": ["", *cols], "rows": [
         _row("Operating lease payments recognised as an expense", now["pl"]["operating"], before["pl"]["operating"]),
         _row("Depreciation of assets held under finance leases", dep(now), dep(before)),
+        *([_row("Impairment of assets held under finance leases", now["pl"]["impaired"], before["pl"]["impaired"])] if now["pl"]["impaired"] or before["pl"]["impaired"] else []),
+        *([_row("Impairment of assets held under finance leases reversed", -now["pl"]["restored"], -before["pl"]["restored"])] if now["pl"]["restored"] or before["pl"]["restored"] else []),
         _row("Finance charges on finance leases", now["liab"]["interest"], before["liab"]["interest"]),
         _row("Contingent rents recognised as an expense", now["pl"]["contingent"], before["pl"]["contingent"]),
         *([_row("Income from space sublet to others", -now["sub"]["subleaseIncome"], -before["sub"]["subleaseIncome"])] if now["sub"]["subleaseIncome"] or before["sub"]["subleaseIncome"] else []),
@@ -697,6 +715,12 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         {"id": "pl", "title": "Lease amounts in profit or loss", "refs": "IFRS for SMEs 20.11, 20.16(b)", "text": [], "tables": [pl]},
         {"id": "description", "title": "Significant leasing arrangements", "refs": "IFRS for SMEs 20.13(c), 20.16(c)", "text": desc, "tables": []},
     ]
+    written = impairment_lines(leases, prior_from, end_date, currency)
+    if written:
+        notes.append({"id": "impairment", "title": "Impairment of assets held under finance leases", "refs": "IFRS for SMEs 20.12, 27.32", "text": [
+            *written, "Losses, and losses taken back, are in profit or loss, in the lines shown in the lease amounts in profit or loss."], "tables": []})
+        policy.append("When there is a sign that an asset held under a finance lease may be impaired, its recoverable amount is estimated and the asset is written down to it. A loss is taken back when the estimate improves, "
+                      "up to what the asset would have stood at without it (20.12, Section 27).")
     slb_note = sme_slb_note(leases, prior_from, end_date, currency)
     if slb_note:
         notes.append(slb_note)
@@ -716,6 +740,8 @@ def build_smes(leases: list[dict], key: str, fy_start: int, currency: str, items
         lbl, ref, where = SME_ITEMS.get(it, (it.replace("_", " ").capitalize(), "", ""))
         checklist.append({"item": it, "label": lbl, "refs": f"IFRS for SMEs {ref}" if ref else "", "status": "included" if where in have else "manual",
                           "note": "" if where in have else "Komputy doesn't cover this item yet"})
+    if written:
+        checklist.append({"item": "sme_impairment", "label": "Impairment of assets held under finance leases", "refs": "IFRS for SMEs 27.32", "status": "included", "note": ""})
     return {
         "period": key, "periodEnd": end_date, "fyFrom": cur_from, "priorPeriodEnd": prior_end, "currency": currency, "framework": "IFRS for SMEs",
         "leases": len(fin), "exemptLeases": len(ops), "warnings": warnings, "notes": notes, "checklist": checklist,
@@ -770,6 +796,46 @@ def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -
     if not text:
         return None
     return {"id": "slb", "title": "Sale and leaseback transactions", "refs": "IFRS for SMEs 20.32-20.35", "text": text, "tables": []}
+
+
+def impairment_pl(now: dict, before: dict) -> list[dict]:
+    """IAS 36.126: impairment losses and losses taken back, each with a line in the years that have one."""
+    lost, back = ((now["pl"].get(k, D0), before["pl"].get(k, D0)) for k in ("impaired", "restored"))
+    return [*([_row("Impairment of right-of-use assets", *lost)] if any(lost) else []),
+            *([_row("Impairment of right-of-use assets reversed", -back[0], -back[1])] if any(back) else [])]
+
+
+def impairment_lines(leases: list[dict], since: str, end_date: str, currency: str) -> list[str]:
+    """Each write-down, and each one taken back, in the two years: what led to it, the amount, what the asset was worth
+    and how that was worked out (IAS 36.130)."""
+    from komputy_workers.leases.domain.impairment import METHODS
+
+    out = []
+    for lz in leases:
+        for x in lz.get("impairments") or []:
+            if not f"{since}-01" <= x["date"] <= end_date:
+                continue
+            cur, loss = x.get("currency") or currency, _d(x["before"]) - _d(x["after"])
+            line = (f"{lz['code']} {lz['name']} ({label(lz['assetClass']).lower()}): on {x['date']} the leased asset was written down by {cur} {m2(loss)}, from {m2(_d(x['before']))} to {m2(_d(x['after']))}."
+                    if loss > 0 else f"{lz['code']} {lz['name']} ({label(lz['assetClass']).lower()}): on {x['date']} {cur} {m2(-loss)} of an earlier impairment was taken back, from {m2(_d(x['before']))} to {m2(_d(x['after']))}.")
+            how = METHODS.get(x.get("method") or "")
+            if x.get("basis") == "loss":
+                line += " It is the asset's share of the loss on the group of assets it was tested with" + (f", whose recoverable amount is its {how}." if how else ".")
+            else:
+                line += f" Its recoverable amount was {cur} {m2(_d(x['amount']))}" + (f", its {how}." if how else ".")
+            if x.get("limited"):
+                line += " The asset isn't written up beyond what it would have stood at without the impairment."
+            out.append(line + (f" What led to it: {x['reason'].rstrip('.')}." if x.get("reason") else ""))
+    return out
+
+
+def impairment_note(leases: list[dict], since: str, end_date: str, currency: str, category: str | None) -> dict | None:
+    text = impairment_lines(leases, since, end_date, currency)
+    if not text:
+        return None
+    text.append("Losses, and losses taken back, are in " + (f"the {ifrs18.CATEGORY[category].lower()} of profit or loss" if category else "profit or loss")
+                + ", in the lines shown in the amounts recognised for leases. Depreciation after that day spreads the new carrying amount over the life that is left (IAS 36.63).")
+    return {"id": "impairment", "title": "Impairment of right-of-use assets", "refs": "IFRS 16.33; IAS 36.126, 130", "text": text, "tables": []}
 
 
 def slb_pl(now: dict, before: dict, both: bool = False) -> list[Any]:
@@ -839,6 +905,7 @@ def categorised(x18: dict, classes: list[str], dn: dict, db: dict, now: dict, be
     sg = (now["pl"].get("subleaseGain", D0), before["pl"].get("subleaseGain", D0))
     lines: list[tuple[str, list[dict], tuple[Decimal, Decimal] | None]] = [
         ("depreciation", [*[_row(f"Depreciation: {label(c)}", dn[c], db[c]) for c in classes], _row("Depreciation of right-of-use assets", *dep)], dep),
+        *[("impairment", [r], (_d(r["values"][0]), _d(r["values"][1]))) for r in impairment_pl(now, before)],
         ("short_term", [_row("Short-term lease expense", *st)], st),
         ("low_value", [_row("Low-value lease expense", *lv)], lv),
         ("gainLoss", [_row("(Gain) or loss on modifications and early ends", *gl)], gl),

@@ -8,7 +8,7 @@ first year (C3).
 - Interest on lease liabilities: financing category. A lease liability arises from a transaction that does not involve
   only the raising of finance (59(b), B53(c)); its interest, identified applying IFRS 16, goes in financing (61(a), B54(c)),
   and stays there even for an entity whose main business is financing customers (65(b)(i)). IFRS 16.49 as amended.
-- Everything else from a lease (right-of-use depreciation, short-term and low-value expense, variable payments, gains and
+- Everything else from a lease (right-of-use depreciation and impairment, short-term and low-value expense, variable payments, gains and
   losses on modifications and early ends) is in the operating category by default (52; B61 for derecognition).
 - Cash flows (IAS 7 as amended by IFRS 18): principal in financing (17(e)); interest paid in financing (34A) unless the
   entity invests or finances customers as a main business and follows its profit or loss classification (34B-34D).
@@ -28,7 +28,7 @@ from typing import Any
 
 EFFECTIVE = "2027-01-01"
 DEFAULTS: dict[str, Any] = {
-    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "variable": "operating", "interest": "financing", "fx": "financing", "sublease": "investing"},
+    "categories": {"depreciation": "operating", "short_term": "operating", "low_value": "operating", "gainLoss": "operating", "impairment": "operating", "variable": "operating", "interest": "financing", "fx": "financing", "sublease": "investing"},
     "cashFlows": {"principal": "financing", "interest": "financing", "exempt": "operating", "upfront": "investing", "endFee": "financing"},
 }
 CATEGORY = {"operating": "Operating category", "investing": "Investing category", "financing": "Financing category"}

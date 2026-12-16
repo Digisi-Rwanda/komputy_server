@@ -293,6 +293,23 @@ async def start_event(tid: str, lid: str, ev: dict) -> None:
     await approve(tid, vid, lid)
 
 
+async def test_an_impaired_asset_reaches_the_books(tid: str) -> None:
+    """IFRS 16.33: the asset is written down, what is owed isn't, and month-end posts the loss."""
+    await setup(tid)
+    lid = await approved_lease(tid)
+    ask = {"event": "impairment", "effectiveDate": "2027-12-31", "reason": "The shop closed", "impairment": {"basis": "worth", "amount": "10000", "method": "use"}}
+    async with tenant_tx(tid) as c:
+        before = {r["month"]: r for r in (await c.execute(select(table("lease_books").c.rows).where(table("lease_books").c.lease_id == lid))).scalar()}
+    pv = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ask, requestedBy=PREP)
+    assert pv["impairment"]["before"] == before["2027-12"]["rouClosing"] and pv["impairment"]["after"] == "10000.00"
+    await start_event(tid, lid, ask)
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(table("lease_books")).where(table("lease_books").c.lease_id == lid))).first()
+    rows = {r["month"]: r for r in b.rows}
+    assert rows["2027-12"]["rouClosing"] == "10000.00" and all(rows[m]["liabClosing"] == before[m]["liabClosing"] for m in before)
+    assert [j["debit"] for j in b.journals if j["account"] == "impairment_loss"] == [pv["impairment"]["loss"]]
+
+
 async def close_period(tid: str, key: str, lock: bool) -> dict:
     """Nest start + cutoff/rates/events, then generate; optionally post + lock (posted balances in SQL)."""
     cid = nid()

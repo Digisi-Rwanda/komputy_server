@@ -59,6 +59,7 @@ ACCOUNT_LABELS = {
     "sublease_income": "Sublease income (operating subleases)",
     "sublease_finance_income": "Finance income on subleases",
     "sublease_gain_loss": "Gain / loss on finance subleases",
+    "impairment_loss": "Impairment of right of use assets",
 }
 
 
@@ -232,6 +233,9 @@ class Segment:
     restoration_pv: Decimal = ZERO
     slb: Any = None  # domain.slb.SaleLeaseback on segment 0 of a sale and leaseback
     moved: bool = False  # segment 0 of a lease that was expensed until then (put_on_balance)
+    impairment: Decimal = ZERO  # written off the asset when the segment starts (IAS 36); negative: an earlier loss taken back
+    impairment_functional: Decimal | None = None  # the same in the functional currency, for a lease in another one
+    dep_from: str = ""  # the asset's carrying amount R0 is at this instant; "" = at the start
     _idx: tuple[list[Point], list[Decimal]] | None = field(default=None, repr=False)
 
     def to_json(self) -> dict[str, Any]:
@@ -252,6 +256,7 @@ class Segment:
             "penalty": s2(self.penalty),
             **({"slb": self.slb.to_json()} if self.slb is not None else {}),
             **({"moved": True, "carried": s2(self.prepaid)} if self.moved else {}),
+            **({"impairment": s2(self.impairment)} if self.event == "impairment" else {}),
         }
 
 
@@ -274,7 +279,7 @@ def _liability_at(seg: Segment, s: str | Point, comm: str, dc: str) -> Decimal:
 
 def _rou_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
     with localcontext(CTX):
-        t0, t1 = tau(comm, seg.start, dc), tau(comm, seg.dep_end, dc)
+        t0, t1 = tau(comm, seg.dep_from or seg.start, dc), tau(comm, seg.dep_end, dc)
         if t1 <= t0:
             return ZERO
         ts = max(t0, min(t1, tau(comm, s, dc)))
@@ -282,6 +287,25 @@ def _rou_at(seg: Segment, s: str, comm: str, dc: str) -> Decimal:
 
 
 SUBLEASE_EVENTS = ("sublease", "sublease_end")  # they move the right-of-use asset, never the head lease's liability
+ASSET_EVENTS = (*SUBLEASE_EVENTS, "impairment")  # nor does writing the asset down: the rent and what is owed stay
+
+
+def _impair(seg: Segment, prev: Segment, comm: str, dc: str) -> None:
+    """IAS 36.59 and 63: the loss recorded on the terms comes off the asset at the close of the day it was tested on."""
+    rec = next((x for x in reversed(seg.terms.get("impairments") or []) if x["date"] == seg.start), None)
+    if rec is None:
+        raise ValueError(f"no impairment recorded on {seg.start}")
+    seg.dep_from = add_days(seg.start, 1)
+    seg.rou_before = _rou_at(prev, seg.dep_from, comm, dc)
+    loss = D(rec["loss"])
+    left = seg.rou_before - loss
+    if abs(left) < Decimal("0.005"):  # written off entirely, to the cent
+        left = ZERO
+    if left < 0:
+        raise ValueError(f"the impairment on {seg.start} is more than the asset's carrying amount")
+    seg.impairment = seg.rou_before - left
+    seg.impairment_functional = D(rec["functionalLoss"]) if rec.get("functionalLoss") not in (None, "") else None
+    seg.R0 = left
 
 
 def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment]:
@@ -295,7 +319,7 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
     with localcontext(CTX):
         for i, inp in enumerate(inputs):
             t, ev = inp["terms"], inp["event"]
-            rate = D(inp["rate"])
+            rate = out[-1].rate if ev == "impairment" and out else D(inp["rate"])
             flows = (
                 []
                 if ev == "termination"
@@ -361,6 +385,8 @@ def build_segments(inputs: list[dict[str, Any]], day_count: str) -> list[Segment
             seg.rou_adj = rou_adj
             seg.gain_loss = gain
             seg.R0 = ZERO if ev == "termination" else rou_mid + rou_adj
+            if ev == "impairment":
+                _impair(seg, prev, comm, day_count)
             out.append(seg)
     return out
 
@@ -381,6 +407,7 @@ COLUMNS = [
     "gainLoss",
     "penalty",
 ]
+IMPAIRMENT = "impairment"  # a column of its own, only on the schedule of a lease whose asset was written down
 
 
 def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
@@ -393,6 +420,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
     def prov_at(s: str) -> Decimal:
         return s0.restoration_pv * (ONE + s0.rate) ** tau(comm, _min(s, s0.end), day_count)
 
+    cols = [*COLUMNS, IMPAIRMENT] if any(g.event == "impairment" for g in segs) else COLUMNS
     exact: list[dict[str, Any]] = []
     with localcontext(CTX):
         mk = month_key(comm)
@@ -402,7 +430,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
             # a month runs from one month end to the next; commencement and the end of the lease are boundaries
             p_start: Point = (m_start, BOUNDARY if m_start == comm else MONTH_END)
             p_end: Point = (m_end, BOUNDARY if m_end == final else MONTH_END)
-            row: dict[str, Any] = {c: ZERO for c in COLUMNS}
+            row: dict[str, Any] = {c: ZERO for c in cols}
             row.update(month=mk, periodEnd=add_days(f"{nmk}-01", -1), segment=0, hasEvent=False)
             row["provisionUnwind"] = prov_at(m_end) - prov_at(m_start)
             if month_key(comm) == mk:
@@ -417,6 +445,13 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                     row["rouDerecognised"] += seg.derec_rou
                     row["gainLoss"] += seg.gain_loss
                     row["penalty"] += seg.penalty
+                    if seg.event == "impairment":
+                        row[IMPAIRMENT] += seg.impairment
+                # the asset's days: an impairment counts from the close of its day, so that day is the segment's before it
+                d0 = _max(m_start, seg.dep_from or seg.start)
+                d1 = _min(m_end, (segs[i + 1].dep_from or seg_end) if i + 1 < len(segs) else final)
+                if d0 < d1:
+                    row["depreciation"] += _rou_at(seg, d0, comm, day_count) - _rou_at(seg, d1, comm, day_count)
                 a, b = max(p_start, (seg.start, BOUNDARY)), min(p_end, (seg_end, BOUNDARY))
                 if a >= b:
                     continue
@@ -428,21 +463,18 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                     - _liability_at(seg, a, comm, day_count)
                     + paid
                 )
-                row["depreciation"] += _rou_at(seg, a[0], comm, day_count) - _rou_at(
-                    seg, b[0], comm, day_count
-                )
             exact.append(row)
             mk = nmk
 
         # cumulative rounding per column; the closing balances are the rounded exact balances and
         # interest / depreciation absorb the cent so the roll-forward always ties and ends at 0.00
-        cum = {c: ZERO for c in COLUMNS}
+        cum = {c: ZERO for c in cols}
         L = R = ZERO
         exact_l = exact_r = ZERO
         out: list[dict[str, Any]] = []
         for e in exact:
             v: dict[str, Decimal] = {}
-            for c in COLUMNS:
+            for c in cols:
                 prev = cum[c]
                 cum[c] = prev + e[c]
                 v[c] = r2(cum[c]) - r2(prev)
@@ -454,7 +486,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                 - e["derecognised"]
             )
             exact_r += (
-                e["rouAdditions"] - e["depreciation"] + e["rouAdjustment"] - e["rouDerecognised"]
+                e["rouAdditions"] - e["depreciation"] + e["rouAdjustment"] - e["rouDerecognised"] - e.get(IMPAIRMENT, ZERO)
             )
             liab_open, rou_open = L, R
             L, R = r2(exact_l), r2(exact_r)
@@ -467,7 +499,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                 + v["derecognised"]
             )
             v["depreciation"] = (
-                rou_open + v["rouAdditions"] + v["rouAdjustment"] - v["rouDerecognised"] - R
+                rou_open + v["rouAdditions"] + v["rouAdjustment"] - v["rouDerecognised"] - v.get(IMPAIRMENT, ZERO) - R
             )
             row_out = {
                 "month": e["month"],
@@ -479,7 +511,7 @@ def build_schedule(segs: list[Segment], day_count: str) -> list[dict[str, Any]]:
                 "rouOpening": s2(rou_open),
                 "rouClosing": s2(R),
             }
-            row_out.update({c: s2(v[c]) for c in COLUMNS})
+            row_out.update({c: s2(v[c]) for c in cols})
             out.append(row_out)
         return out
 
@@ -503,8 +535,8 @@ def group_schedule(
         if g is None:
             groups[k] = {**r, "month": k}
             continue
-        for c in COLUMNS:
-            g[c] = s2(D(g[c]) + D(r[c]))
+        for c in (*COLUMNS, *((IMPAIRMENT,) if IMPAIRMENT in r else ())):
+            g[c] = s2(D(g.get(c)) + D(r[c]))
         g["liabClosing"], g["rouClosing"], g["periodEnd"] = (
             r["liabClosing"],
             r["rouClosing"],
@@ -576,7 +608,7 @@ def sublet_by_month(rows: list[dict[str, Any]], segs: list[Segment]) -> dict[str
         mine = sum((s.derec_rou for s in here if s.event == "sublease"), ZERO)
         if mine:
             back = r2(-sum((s.derec_rou for s in here if s.event == "sublease_end"), ZERO))
-            out[r["month"]] = D(r["rouDerecognised"]) + back if all(s.event in SUBLEASE_EVENTS for s in here) else r2(mine)
+            out[r["month"]] = D(r["rouDerecognised"]) + back if all(s.event in ASSET_EVENTS for s in here) else r2(mine)
     return out
 
 
@@ -590,7 +622,7 @@ def returned_by_month(rows: list[dict[str, Any]], segs: list[Segment]) -> dict[s
         here = [s for s in segs[1:] if month_key(s.start) == r["month"]]
         mine = -sum((s.derec_rou for s in here if s.event == "sublease_end"), ZERO)
         if mine:
-            out[r["month"]] = -D(r["rouDerecognised"]) if all(s.event == "sublease_end" for s in here) else r2(mine)
+            out[r["month"]] = -D(r["rouDerecognised"]) if all(s.event in ("sublease_end", "impairment") for s in here) else r2(mine)
     return out
 
 
@@ -662,6 +694,17 @@ def build_journals(rows: list[dict[str, Any]], segs: list[Segment]) -> list[dict
             "rou_accdep",
             D(r["depreciation"]),
         )
+        if D(r.get(IMPAIRMENT)):
+            written = D(r[IMPAIRMENT])
+            lines_: list[dict[str, Any]] = []
+            _pair(lines_, base("impairment", "Leased asset written down (impairment)" if written > 0 else "Earlier impairment taken back"),
+                  "impairment_loss", "rou_accdep", written)
+            here = [g for g in segs[1:] if g.event == "impairment" and month_key(g.start) == r["month"]]
+            if here and all(g.impairment_functional is not None for g in here):  # measured in the functional currency
+                fn = sum((g.impairment_functional or ZERO for g in here), ZERO)
+                for j in lines_:
+                    j["functional"] = s2(fn if j["account"] == "impairment_loss" else -fn)
+            out += lines_
         _pair(
             out,
             base("unwind", "Restoration provision unwinding"),
@@ -764,7 +807,7 @@ def exempt_walk(segs: list[dict[str, Any]], until: str | None = None) -> tuple[l
     A change to a short-term lease makes it a new lease from that date (IFRS 16.7), so what is already expensed stays
     and the rest of the payments, as changed, is spread evenly over the term that is left. With `asPaid` on the first
     input the expense is each month's rent as it falls due (IFRS for SMEs 20.15(b))."""
-    segs = [s for s in segs if s.get("event") not in SUBLEASE_EVENTS]  # a sublease leaves the head lease's rent as it was
+    segs = [s for s in segs if s.get("event") not in ASSET_EVENTS]  # a sublease leaves the head lease's rent as it was
     out: list[tuple[str, str, Decimal]] = []
     cum = ZERO
     if segs and segs[0].get("asPaid"):
@@ -892,7 +935,7 @@ def integrity_checks(
     liab_in = total("additions") + total("interest") + total("remeasurement")
     liab_out = total("payments") + total("derecognised")
     rou_in = total("rouAdditions") + total("rouAdjustment")
-    rou_out = total("depreciation") + total("rouDerecognised")
+    rou_out = total("depreciation") + total("rouDerecognised") + sum((D(r.get(IMPAIRMENT)) for r in rows), ZERO)
     tol = Decimal("0.005")
     extra = []
     if rows and "subleaseNetInvestment" in rows[-1]:

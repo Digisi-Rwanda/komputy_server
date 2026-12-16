@@ -28,7 +28,7 @@ export const STEPS = [
   "post",
 ] as const;
 export const SETUP_KINDS = ["policies", "curves", "gl", "fx"] as const;
-export const EVENTS = ["index", "term", "modification", "termination", "sublease", "sublease_end"] as const;
+export const EVENTS = ["index", "term", "modification", "termination", "sublease", "sublease_end", "impairment"] as const;
 export const RESOLUTIONS = [
   "accrue",
   "event",
@@ -255,6 +255,7 @@ export const ACCOUNT_LABELS: Record<string, string> = {
   sublease_receivable: "Net investment in subleases", sublease_accrued: "Sublease rent accrued (operating subleases)",
   sublease_cash: "Cash / accounts receivable: sublease rent", sublease_income: "Sublease income (operating subleases)",
   sublease_finance_income: "Finance income on subleases", sublease_gain_loss: "Gain / loss on finance subleases",
+  impairment_loss: "Impairment of right of use assets",
 };
 
 /**
