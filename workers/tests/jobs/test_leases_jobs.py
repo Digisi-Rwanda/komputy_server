@@ -282,6 +282,7 @@ async def start_event(tid: str, lid: str, ev: dict) -> None:
                 terms=d["terms"],
                 assessment=d["assessment"],
                 rate=d["rate"],
+                scope_decrease=Decimal(d["scopeDecrease"]) if d.get("scopeDecrease") else None,
                 comments=[],
                 created_by=PREP,
             )
@@ -595,6 +596,46 @@ async def test_notes_for_a_period_leave_out_a_change_that_takes_effect_after_it(
                                            terms=terms, assessment=v.assessment, rate={**v.rate, "value": "0.2"}, comments=[], created_by=PREP))
     await approve(tid, vid, lid)
     assert await tables() == before
+
+
+async def test_an_sme_sublets_part_of_a_finance_lease_under_a_finance_lease(tid: str) -> None:
+    """IFRS for SMEs 20.17-20.23: the share sublet leaves the asset, a receivable at the rate implicit in the sublease takes
+    its place, the nightly check agrees, and the notes have the lessor's tables."""
+    from komputy_workers.leases.disclosures import notes
+    from komputy_workers.runtime.db import metadata
+
+    await setup(tid)
+    lid = await approved_lease(tid)
+    async with tenant_tx(tid) as c:
+        await c.execute(table("lease_entities").update().where(table("lease_entities").c.tenant_id == tid).values(framework="SMES"))
+        await c.run_sync(lambda s: metadata.reflect(s, only=["lease_classifications"], extend_existing=True))
+        await c.execute(metadata.tables["lease_classifications"].insert().values(
+            lease_id=lid, tenant_id=tid, decision="finance", facts={"economicLifeYears": "2.5"}, rationale="Three years of a 2.5-year life is all of it", decided_by=REV))
+    await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=None, mode="books", requestedBy=REV)
+    sub = {"sublessee": "Kiosk", "endDate": "2029-12-31", "amount": "5000", "frequency": "annual", "timing": "arrears", "share": "0.5"}
+    ask = {"event": "sublease", "effectiveDate": "2028-01-01", "reason": "Half sublet", "sublease": sub}
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ask, requestedBy=PREP)
+    assert "fair value" in p["errors"]["fairValue"]
+    ask["sublease"] = {**sub, "fairValue": "9000"}
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ask, requestedBy=PREP)
+    s = p["sublease"]
+    assert (s["classification"], s["framework"], s["netInvestment"]) == ("finance", "SMES", "9000.00") and "20.5(c)" in s["basis"]
+    assert Decimal(s["rouDerecognised"]) > 0 and Decimal(s["gain"]) == Decimal("9000") - Decimal(s["rouDerecognised"])
+    await start_event(tid, lid, ask)
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(table("lease_books")).where(table("lease_books").c.lease_id == lid))).first()
+        assert b.treatment == "capitalised" and not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
+        v = (await c.execute(select(table("lease_versions")).where(table("lease_versions").c.lease_id == lid, table("lease_versions").c.n == 2))).first()
+        pack = await notes(c, tid, "2028-12")
+    rows = {r["month"]: r for r in b.rows}
+    assert rows["2028-01"]["rouDerecognised"] == s["rouDerecognised"] and abs(v.calc_rou - (Decimal(rows["2027-12"]["rouClosing"]) - Decimal(s["rouDerecognised"]))) <= Decimal("0.01")
+    assert rows["2029-12"]["subleaseNetInvestment"] == "0.00" and sum(Decimal(r["subleaseFinanceReceipts"]) for r in b.rows) == 10000
+    note = {n["id"]: n for n in pack["notes"]}
+    gross = {r["label"]: r["values"] for r in note["finance_subleases"]["tables"][0]["rows"]}
+    assert gross["Total"] == ["5000.00", rows["2028-12"]["subleaseNetInvestment"]] and "15" not in gross  # one rent of 5,000 still to come
+    assert "subleases" not in note and any("finance leases" in r["label"] for r in note["pl"]["tables"][0]["rows"])
+    assert next(c for c in pack["checklist"] if c["item"] == "sme_finance_subleases")["status"] == "included"
 
 
 async def test_an_expensed_leaseback_changes_is_sublet_and_goes_onto_the_balance_sheet(tid: str) -> None:

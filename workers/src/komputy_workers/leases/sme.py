@@ -14,9 +14,16 @@ asset and what is owed come off the balance sheet that day, the difference is a 
 and the payments still to be made are expensed over the term that is left. Komputy suggests the class, and the books
 follow only the reviewer.
 
-Space sublet to someone else is an operating lease here: the SME keeps the risks and rewards of its own lease, whose
-accounting doesn't change, and the rent is income on a straight-line basis (20.25). A sublease that would itself be a
-finance lease of the asset (20.5) is refused.
+Space sublet to someone else is classified against the asset itself (20.4-20.5). Sublet from an operating lease, it is
+always an operating lease: the SME has no risks and rewards of the asset to pass on. Its own lease doesn't change, and
+the rent is income on a straight-line basis (20.25). Sublet from a finance lease, it is a finance lease when it runs for
+the major part of the asset's economic life (20.5(c)) or its rent is worth substantially all of the fair value of what
+is sublet (20.5(d)); otherwise an operating lease. A finance sublease takes its share of the asset off the books, and a
+receivable at the net investment in the sublease takes its place (20.17), the difference being a gain or loss that day.
+The net investment is measured at the rate implicit in the sublease, worked out from the fair value of what is sublet
+on that day, with no unguaranteed residual value and no initial direct costs; finance income accrues at that constant
+rate (20.19). A finance sublease that ends early gives the asset back at the net investment then, as under IFRS 16.
+The lease can't change class while a finance sublease of it is running.
 """
 
 from collections import defaultdict
@@ -248,12 +255,12 @@ def with_change(chain: list[Any], v: Any, row: Any = None, dc: str = "periodic")
 
 def own_inputs(chain: list[Any], row: Any = None, dc: str = "periodic") -> list[dict[str, Any]]:
     """Engine inputs of a finance lease as its books have it: at the fair value's rate when that caps it (20.9), or from
-    the change that made it a finance lease (20.8)."""
+    the change that made it a finance lease (20.8), with any part of it sublet under a finance lease."""
     k = change_index(chain, row)
     if k is not None:
-        return changed_inputs(chain, k, row.facts, dc)
+        return sublet_inputs(changed_inputs(chain, k, row.facts, dc), chain)[0]
     facts = dict((row.facts or {}) if row is not None else {})
-    return capped_base({"facts": facts, "reasons": []}, chain[0], head_inputs(base_chain(chain)), slb_facts(chain[0].terms), dc)
+    return sublet_inputs(capped_base({"facts": facts, "reasons": []}, chain[0], head_inputs(base_chain(chain)), slb_facts(chain[0].terms), dc), chain)[0]
 
 
 def changed_inputs(chain: list[Any], k: int, facts: dict[str, Any], dc: str, index_too: bool = False) -> list[dict[str, Any]]:
@@ -284,41 +291,79 @@ def plain(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{**x, "terms": {k: v for k, v in x["terms"].items() if k != "subleases"}} if x["terms"].get("subleases") else x for x in without_slb(inputs)]
 
 
-def let_out(terms: dict[str, Any]) -> dict[str, Any]:
-    """The terms with every sublease as an operating one. Komputy records no other under Section 20; one entered while
-    the company was on IFRS 16 may say finance."""
-    return {**terms, "subleases": [{**s, "classification": "operating"} for s in terms.get("subleases") or []]}
+def sme_finance(s: dict[str, Any]) -> bool:
+    """A finance sublease recorded under Section 20. One entered while the company was on IFRS 16 counts as operating."""
+    return s.get("framework") == SMES and s.get("classification") == "finance"
+
+
+def let_out(terms: dict[str, Any], finance: bool = False) -> dict[str, Any]:
+    """The terms with every sublease as an operating one, except, with `finance`, a finance sublease recorded under
+    Section 20 (from a lease on the balance sheet)."""
+    return {**terms, "subleases": [{**s, "classification": "finance" if finance and sme_finance(s) else "operating"} for s in terms.get("subleases") or []]}
+
+
+def event_sublease(v: Any) -> dict[str, Any] | None:
+    """The sublease a sublease event starts or ends."""
+    subs = v.terms.get("subleases") or []
+    if v.event == "sublease":
+        return subs[-1] if subs else None
+    if v.event == "sublease_end":
+        on = v.effective_date.isoformat()
+        return next((s for s in subs if s.get("ended") == on), None)
+    return None
+
+
+def sublet_inputs(inputs: list[dict[str, Any]], chain: list[Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Engine inputs of a finance lease with what it sublets, when part of it is sublet under a finance lease: that
+    sublease's start and early end are segments that take its share of the asset off and give it back, and every
+    sublease's rent is in the rows (sublease.extend). The inputs as given, and False, when nothing is sublet that way."""
+    subs = let_out(chain[-1].terms, finance=True)["subleases"]
+    if not any(s["classification"] == "finance" for s in subs):
+        return inputs, False
+    out = [{**x, "terms": {**x["terms"], "subleases": subs}} for x in inputs]
+    for v in chain:
+        rec = event_sublease(v) if v.event in SUBLEASE_EVENTS else None
+        if rec is None or not sme_finance(rec):
+            continue
+        on = v.effective_date.isoformat()
+        at = max(i for i, x in enumerate(out) if x["start"] <= on)
+        out.insert(at + 1, {"start": on, "terms": out[at]["terms"], "rate": out[at]["rate"], "event": v.event, "terminationPenalty": None,
+                            "scopeDecrease": str(v.scope_decrease) if v.event == "sublease" and v.scope_decrease is not None else None})
+    return out, True
 
 
 OPERATING_BASIS = ("Your own lease is an operating lease, so the risks and rewards of owning the asset aren't yours to pass on: the sublease "
                    "is an operating lease too (IFRS for SMEs 20.4).")
 
 
-def sublease_class(s: dict[str, Any], start: str, head: dict[str, Any], rate: Any, operating: bool, facts: dict[str, Any], guide: dict[str, Any] | None = None) -> tuple[str, str]:
-    """(basis, error) for a sublease, tested against the asset itself (20.5(c), (d)). One of the two is empty."""
+def sublease_class(s: dict[str, Any], start: str, head: dict[str, Any], rate: Any, operating: bool, facts: dict[str, Any],
+                   guide: dict[str, Any] | None = None) -> tuple[str, str, str]:
+    """(class Komputy suggests, why, error) for a sublease, tested against the asset itself (20.5(c), (d)). The error is
+    empty unless the facts are missing; then the other two are."""
     from komputy_workers.leases.domain import sublease
 
     if operating:
-        return OPERATING_BASIS, ""
+        return "operating", OPERATING_BASIS, ""
     g = {**GUIDE, **(guide or {})}
     life = D(facts.get("economicLifeYears")) if facts.get("economicLifeYears") not in (None, "") else D(0)
     if life <= 0:
-        return "", ("Add the asset's economic life first, under Finance or operating lease on the lease's Summary. Komputy needs it to check that the "
-                    "sublease isn't a finance lease itself (IFRS for SMEs 20.5(c)).")
+        return "", "", ("Add the asset's economic life first, under Finance or operating lease on the lease's Summary. Komputy needs it to tell whether the "
+                        "sublease is a finance or an operating lease (IFRS for SMEs 20.5(c)).")
     years = term_years({"commencementDate": start, "endDate": s["endDate"]})
     if years * 100 >= life * D(g["majorPartPct"]):
-        return "", (f"The sublease runs {years:.1f} years, the major part of the asset's {life.normalize():f}-year economic life, so it would be a finance lease "
-                    "(IFRS for SMEs 20.5(c)). Komputy doesn't book finance subleases for IFRS for SMEs yet. Record this one outside Komputy for now.")
-    fv = D(facts.get("fairValue")) if facts.get("fairValue") not in (None, "") else D(0)
+        return "finance", (f"The sublease runs {years:.1f} years, the major part of the asset's {life.normalize():f}-year economic life, so the risks and rewards "
+                           "of what you sublet pass to them: it is a finance lease (IFRS for SMEs 20.5(c))."), ""
+    one = sublease.Sublease.of({**s, "start": start, "classification": "finance", "rate": str(rate or "0")})
+    own = s.get("fairValue") not in (None, "") and D(s["fairValue"]) > 0  # what is sublet, on the day
+    fv = D(s["fairValue"]) if own else (D(facts.get("fairValue")) * one.share if facts.get("fairValue") not in (None, "") else D(0))
     if fv > 0:
-        one = sublease.Sublease.of({**s, "start": start, "classification": "finance", "rate": str(rate or "0")})
         with localcontext(CTX):
             pv = sublease.net_investment(one, sublease.receipts(one), (start, sublease.BEFORE), head["commencementDate"], "periodic")
-        if pv * 100 >= fv * one.share * D(g["substantiallyAllPct"]):
-            return "", (f"The rent they pay is worth {pv:,.0f} today, substantially all of the fair value of what you sublet ({fv * one.share:,.0f}), so it would be a "
-                        "finance lease (IFRS for SMEs 20.5(d)). Komputy doesn't book finance subleases for IFRS for SMEs yet. Record this one outside Komputy for now.")
-    return (f"The sublease runs {years:.1f} years of the asset's {life.normalize():f}-year economic life, so you keep the risks and rewards of the asset: "
-            "it is an operating lease (IFRS for SMEs 20.4-20.5)."), ""
+        if pv * 100 >= fv * D(g["substantiallyAllPct"]):
+            return "finance", (f"The rent they pay is worth {pv:,.0f} today at your lease's rate, substantially all of the fair value of what you sublet ({fv:,.0f}), "
+                               "so it is a finance lease (IFRS for SMEs 20.5(d))."), ""
+    return "operating", (f"The sublease runs {years:.1f} years of the asset's {life.normalize():f}-year economic life, so you keep the risks and rewards of the asset: "
+                         "it is an operating lease (IFRS for SMEs 20.4-20.5)."), ""
 
 
 def slb_measure(s: dict[str, Any], cls: str) -> dict[str, Any]:
@@ -533,6 +578,11 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
     else:
         base, full = capped_base(cl, first, base, sale, dc), head_inputs(chain)
         full[0] = base[0]
+    sublet_too = False  # a finance sublease is part of the engine's run, with every other sublease of the lease
+    if out is None:
+        base, sublet_too = sublet_inputs(base, chain)
+        if sublet_too:
+            full = sublet_inputs(full, chain)[0]
     c = compute(base, dc)
     rows, journals = [dict(r) for r in c.rows], list(c.journals)
     treatment = "capitalised"
@@ -555,7 +605,8 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
             if r["month"] in rent:
                 r["contingentRent"] = str(rent[r["month"]])
         journals += contingent_journals(rent)
-    sublease.extend(rows, journals, sublet, first.terms["commencementDate"], dc, {})
+    if not sublet_too:
+        sublease.extend(rows, journals, sublet, first.terms["commencementDate"], dc, {})
     return {"treatment": treatment, "classification": cl, "rows": rows, "journals": journals, "segments": [s.to_json() for s in c.segments], "ok": c.ok}
 
 

@@ -210,6 +210,23 @@ const CALC_RESET = {
   inputChecksum: null,
 } as const;
 
+type SubRec = { framework?: string; classification?: string; start: string; endDate: string; ended?: string; sublessee: string };
+/** Why a class decision can't stand while part of the lease is sublet under a finance lease recorded under Section 20:
+ * the lease must be a finance lease for as long as each such sublease runs. Null when it can. */
+export function financeSubleaseBlocks(vs: { status: string; n: number; effectiveDate: string | Date | null; terms: unknown }[], decision: string | null | undefined, changeFrom: number | null): string | null {
+  const live = [...vs].filter((v) => v.status === "approved").sort((a, b) => b.n - a.n)[0];
+  const subs = (((live?.terms ?? {}) as { subleases?: SubRec[] }).subleases ?? []).filter((x) => x.framework === "SMES" && x.classification === "finance");
+  if (!subs.length) return null;
+  const day = (d: string | Date | null) => (d == null ? "" : typeof d === "string" ? d : d.toISOString()).slice(0, 10);
+  const lastDay = (x: SubRec) => (x.ended ? day(new Date(Date.parse(x.ended) - 86400000)) : x.endDate);
+  const at = changeFrom != null ? vs.find((v) => v.n === changeFrom) : undefined;
+  const on = at ? day(at.effectiveDate) : null;
+  const clash = !decision ? subs[0]
+    : decision === "operating" ? (on == null ? subs[0] : subs.find((x) => x.start < on))
+    : on != null ? subs.find((x) => lastDay(x) >= on) : undefined;
+  return clash ? `Part of this lease is sublet to ${clash.sublessee} under a finance lease, so it has to stay a finance lease while that sublease runs. Record that the sublease ended first, or keep the class.` : null;
+}
+
 @Injectable()
 export class LeasesRegisterService {
   constructor(
@@ -552,6 +569,9 @@ export class LeasesRegisterService {
         if (!b.decision) throw leaseInvalid("Say what the lease was until the change: a finance or an operating lease.", "decision");
         if ((vs[0]?.terms as { saleLeaseback?: unknown } | null)?.saleLeaseback) throw leaseInvalid("Changing the class of a sale and leaseback isn't built yet. Record this one outside Komputy for now.", "decision");
       }
+      // part of the asset sublet under a finance lease (Section 20, 20.17) can only come from a finance lease
+      const blocked = financeSubleaseBlocks(vs, b.decision, changeFrom ?? null);
+      if (blocked) throw leaseInvalid(blocked, "decision");
       // the rate of the change isn't kept from the last decision: the engine looks it up again for the one saved now
       // checkedTo: the last agreed change this decision has looked at, so the lease asks again only after a later one (20.8)
       const agreed = vs.filter((x) => x.status === "approved" && ["modification", "term"].includes(x.event)).map((x) => x.n);

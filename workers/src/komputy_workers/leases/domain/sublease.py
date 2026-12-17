@@ -201,11 +201,13 @@ SHORT_TERM_BASIS = ("The head lease is short-term and expensed under the exempti
                     "(IFRS 16 B58(a)).")
 
 
-def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal, operating: str = "") -> dict[str, Any]:
+def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, major_part_pct: Decimal, operating: str = "",
+           given: tuple[str, str] | None = None) -> dict[str, Any]:
     """The sublease as it is stored on the head lease's terms. `operating` is why it can only be an operating one: a
-    short-term head lease (B58(a)), or IFRS for SMEs."""
+    short-term head lease (B58(a)), or an operating lease under IFRS for SMEs. `given`: the class and why, worked out
+    elsewhere (IFRS for SMEs tests the sublease against the asset itself, 20.5)."""
     rou_end = add_days(head.get("usefulLifeEnd") or head["endDate"], 1)
-    suggested, basis = ("operating", operating) if operating else classify(effective, s["endDate"], rou_end, major_part_pct)
+    suggested, basis = ("operating", operating) if operating else given or classify(effective, s["endDate"], rou_end, major_part_pct)
     chosen = suggested if operating else s.get("classification") or suggested
     return {
         "start": effective, "endDate": s["endDate"], "sublessee": s["sublessee"].strip(), "amount": str(s["amount"]),
@@ -214,6 +216,32 @@ def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, m
         "classification": chosen, "suggested": suggested, "basis": basis,
         "override": (s.get("classificationReason") or "").strip() if chosen != suggested else "", "rate": rate,
     }
+
+
+def implicit_rate(s: dict[str, Any], start: str, comm: str, fair_value: Decimal, dc: str) -> Decimal | None:
+    """The rate implicit in a sublease (IFRS for SMEs glossary): the one at which the rent still to be received is worth
+    the fair value of what is sublet, on the day it starts, with no unguaranteed residual value. None when the rent adds
+    up to no more than the fair value: then something would come back worth more than nothing, which Komputy doesn't
+    measure."""
+    one = Sublease.of({**s, "start": start, "classification": "finance", "rate": "0"})
+    flows = receipts(one)
+    with localcontext(CTX):
+        if sum((f.amount for f in flows), ZERO) <= fair_value:
+            return None
+
+        def worth(r: Decimal) -> Decimal:
+            one.rate = r
+            return net_investment(one, flows, (start, BEFORE), comm, dc)
+
+        lo, hi = ZERO, ONE
+        while worth(hi) > fair_value and hi < 1000:
+            hi *= 2
+        for _ in range(200):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if worth(mid) > fair_value else (lo, mid)
+            if hi - lo < Decimal("1e-14"):
+                break
+        return ((lo + hi) / 2).quantize(Decimal("1e-12"))
 
 
 def rou_fraction(new: dict[str, Any], earlier: list[dict[str, Any]]) -> Decimal | None:

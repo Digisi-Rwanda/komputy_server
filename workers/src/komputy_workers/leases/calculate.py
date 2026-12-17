@@ -128,14 +128,15 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
         versions = [v] if v.event == "initial" else [*chain_of(vs), v]
         # 20.11: an index change is contingent rent; a sublease leaves the lease as it was
         unchanged = fw == sme.SMES and v.event in ("index", *SUBLEASE_EVENTS)
+        sublet = fw == sme.SMES and sme.sme_finance(sme.event_sublease(v) or {})  # 20.17: part of the asset leaves the books, or comes back
         try:
-            c = compute(sme.with_change(versions[:-1], v, row, dc) if fw == sme.SMES else segment_inputs(versions), dc)  # Section 20: the leaseback is any lease
+            c = compute(sme.own_inputs(versions, row, dc) if sublet else sme.with_change(versions[:-1], v, row, dc) if fw == sme.SMES else segment_inputs(versions), dc)  # Section 20: the leaseback is any lease
         except (KeyError, ValueError, ArithmeticError) as e:  # malformed terms the validator lets through
             raise UserFacingError("LEASE_INVALID", f"The schedule can't be calculated: {e}") from e
         seg = c.segments[-1]
         liab, rou = seg.L0.quantize(C), seg.R0.quantize(C)
         if unchanged:
-            liab, rou = seg.liab_before.quantize(C), seg.rou_before.quantize(C)
+            liab, rou = seg.liab_before.quantize(C), (seg.R0 if sublet else seg.rou_before).quantize(C)
         await conn.execute(
             vt.update()
             .where(vt.c.id == v.id)

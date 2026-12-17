@@ -26,10 +26,12 @@ from komputy_workers.runtime.db import tenant_tx
 from komputy_workers.runtime.registry import JobContext, job
 
 
-def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, exemption: str = "none", smes_basis: str | None = None) -> tuple[Any, dict[str, str]]:
+def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, exemption: str = "none", smes_basis: str | None = None,
+                  smes_class: tuple[str, str, Any] | None = None) -> tuple[Any, dict[str, str]]:
     """S:734-772. Returns (unsaved version, field errors). A sublease (B58) is added to the terms with its classification;
     `exemption` is the head lease's (none | short_term | low_value), or "operating" for an SME's operating lease, which has
-    nothing on the balance sheet either. `smes_basis`: why a sublease is an operating lease under IFRS for SMEs."""
+    nothing on the balance sheet either. `smes_basis`: why a sublease can only be an operating lease under IFRS for SMEs;
+    `smes_class`: otherwise the class Section 20 suggests, why, and the rate implicit in the sublease (None if operating)."""
     last = chain_of(vs)[-1]
     terms = copy.deepcopy(last.terms)
     eff = ev.get("effectiveDate") or ""
@@ -48,9 +50,12 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         if errs:
             return None, errs
         rate = (last.rate or {}).get("value") or "0"  # 68: the head lease's discount rate
-        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct), smes_basis or (sublease.SHORT_TERM_BASIS if short_term else ""))
-        if smes_basis:
+        given = smes_class[:2] if smes_class else None
+        rec = sublease.record(s, eff, terms, str(rate), D(major_part_pct), smes_basis or (sublease.SHORT_TERM_BASIS if short_term else ""), given)
+        if smes_basis or smes_class:
             rec["framework"] = sme.SMES
+        if smes_class and rec["classification"] == "finance":  # 20.17: at the rate implicit in the sublease
+            rec["rate"], rec["fairValue"] = str(smes_class[2]), str(D(s["fairValue"]))
         frac = None if rec["classification"] == "operating" else sublease.rou_fraction(rec, subs)
         terms["subleases"] = [*subs, rec]
         return version_ns(
@@ -210,22 +215,47 @@ async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any
     treatment = await sme.treatment_of(conn, lease.id)  # what the books say: a lease entered as short-term can be a finance lease since
     operating = treatment.startswith("operating") if treatment else exemption_of(ch[-1].assessment) != "none"
     row = await sme.decision_of(conn, payload.tenantId, lease.id)
-    basis = None
+    basis, given = None, None
     if ev.get("event") == "sublease" and is_iso_date(ev.get("effectiveDate") or "") and not sublease.errors(
             ev.get("sublease") or {}, ev["effectiveDate"], ch[-1].terms, ch[-1].terms.get("subleases") or []):
-        if (ev.get("sublease") or {}).get("classification") == "finance":
-            return {**empty, "errors": {"classification": "Komputy books subleases as operating leases for IFRS for SMEs."}}
-        basis, err = sme.sublease_class(ev["sublease"], ev["effectiveDate"], ch[-1].terms, (ch[-1].rate or {}).get("value"), operating, dict((row.facts or {}) if row is not None else {}),
-                                        await rules.params(conn, "sme_lease_classification", ch[0].terms["commencementDate"]))
+        s = ev.get("sublease") or {}
+        if operating and s.get("classification") == "finance":
+            return {**empty, "errors": {"classification": sme.OPERATING_BASIS}}
+        try:
+            fair = D(s.get("fairValue") or "0")
+        except ArithmeticError:
+            return {**empty, "errors": {"fairValue": "Enter what the part you sublet is worth as a number."}}
+        suggested, why, err = sme.sublease_class(s, ev["effectiveDate"], ch[-1].terms, (ch[-1].rate or {}).get("value"), operating, dict((row.facts or {}) if row is not None else {}),
+                                                 await rules.params(conn, "sme_lease_classification", ch[0].terms["commencementDate"]))
         if err:
             return {**empty, "errors": {"sublease": err}}
-    v, errs = event_version(vs, ev, 75, "operating" if operating else "none", basis)
+        if operating:
+            basis = why
+        else:
+            implicit = None
+            if (s.get("classification") or suggested) == "finance":
+                if fair <= 0:
+                    return {**empty, "errors": {"fairValue": ("This sublease is a finance lease. It is measured at the rate implicit in it (IFRS for SMEs 20.17), which Komputy works out "
+                                                              "from what the part you sublet is worth on the day it starts: enter that fair value.")}}
+                implicit = sublease.implicit_rate(s, ev["effectiveDate"], ch[-1].terms["commencementDate"], fair, await day_count(conn, payload.tenantId))
+                if implicit is None:
+                    return {**empty, "errors": {"fairValue": ("The rent they pay adds up to no more than that, so what you sublet would still be worth something when it comes back "
+                                                              "(an unguaranteed residual value, IFRS for SMEs 20.17(b)). Komputy doesn't measure that: check the fair value, or record this sublease outside Komputy.")}}
+            given = (suggested, why, implicit)
+    v, errs = event_version(vs, ev, 75, "operating" if operating else "none", basis, given)
     if v is not None and not operating and v.event in ("term", "modification") and not (v.rate or {}).get("value"):
         v.rate = await revised_rate(conn, lease, v)
     errs = errs or await validate_version(conn, lease, v, vs)
     if errs:
         return {**empty, "errors": errs}
     out = {"errors": {}, "ok": True, "segment": None, "journals": [], "draft": draft_of(v)}
+    rec = sme.event_sublease(v)
+    if rec is not None and not operating and sme.sme_finance(rec):  # it takes its share of the asset off the books, or gives it back
+        dc = await day_count(conn, payload.tenantId)
+        c = compute(sme.own_inputs([*ch, v], row, dc), dc)
+        month = month_key(v.effective_date.isoformat())
+        js = [j for j in c.journals if j["month"] == month and j["kind"] in ("derecognition", "sublease_initial", "sublease_end")]
+        return {**out, "ok": c.ok, "journals": js, "sublease": sublease_preview(c, v, month) if v.event == "sublease" else end_preview(c.rows, v)}
     if v.event == "sublease":
         return {**out, "sublease": {**v.terms["subleases"][-1], "netInvestment": "0.00", "gain": "0.00", "rouDerecognised": "0.00"}}
     if v.event == "sublease_end":
