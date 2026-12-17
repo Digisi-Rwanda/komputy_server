@@ -1089,6 +1089,10 @@ def compute(inputs: list[dict[str, Any]], day_count: str = "periodic") -> Comput
         from komputy_workers.leases.domain import sublease
 
         sublease.extend(rows, journals, segs[-1].terms, segs[0].start, day_count, sublet_by_month(rows, segs), returned_by_month(rows, segs))
+    if s0 is not None and s0.slb is not None and not s0.slb.is_sale:
+        from komputy_workers.leases.domain import slb
+
+        slb.sell_at_end(segs, rows, journals)  # ended early with the buyer keeping the asset
     checks = integrity_checks(rows, journals, segs)
     flows = build_cash_flows(segs[-1].terms) if segs else []
     return Computation(segs, rows, journals, checks, flows)

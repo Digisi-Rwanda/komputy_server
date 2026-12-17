@@ -729,11 +729,67 @@ async def test_an_expensed_leaseback_changes_is_sublet_and_goes_onto_the_balance
         assert not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
 
 
-async def test_a_leaseback_that_was_not_a_sale_cannot_be_ended_early(tid: str) -> None:
+async def _ended_by_event(tid: str, lid: str, ev: dict) -> dict:
+    """The form's preview of a change, then its approval: what the change does, and the books after it."""
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"reason": "Agreed", **ev}, requestedBy=PREP)
+    assert p["ok"], p["errors"]
+    d, vid, vt = p["draft"], nid(), table("lease_versions")
+    async with tenant_tx(tid) as c:
+        await c.execute(vt.insert().values(id=vid, tenant_id=tid, lease_id=lid, n=d["n"], status="draft", event=d["event"], reason=d["reason"], effective_date=date.fromisoformat(d["effectiveDate"]),
+                                           terms=d["terms"], assessment=d["assessment"], rate=d["rate"], comments=[], created_by=PREP,
+                                           termination_penalty=Decimal(d["terminationPenalty"]) if d.get("terminationPenalty") else None))
+    r = await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=vid, mode="version", requestedBy=PREP)
+    assert r["checksOk"], r["errors"]
+    await approve(tid, vid, lid)
+    return p
+
+
+async def test_a_leaseback_that_was_not_a_sale_ends_early_and_the_buyer_keeps_the_asset(tid: str) -> None:
+    """IFRS 16.103 with IFRS 9.3.3.1: the loan is extinguished, and the asset the buyer keeps is sold that day."""
     await setup(tid)
     lid = await approved_lease(tid, {**TERMS, "saleLeaseback": {"isSale": False, "carryingAmount": "0", "fairValue": "0", "proceeds": "25000"}})
-    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"event": "termination", "effectiveDate": "2028-06-01", "reason": "x"}, requestedBy=PREP)
-    assert "wasn't a sale" in p["errors"]["event"]
+    ev = {"event": "termination", "effectiveDate": "2028-06-01", "terminationPenalty": "1000"}
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"reason": "x", **ev}, requestedBy=PREP)
+    assert "slbEnd" in p["errors"]  # what happened to the asset is asked
+    p = await _ended_by_event(tid, lid, {**ev, "slbEnd": {"outcome": "sold", "carryingAmount": "8000"}})
+    e = p["slbEnd"]
+    assert e["outcome"] == "sold" and Decimal(e["gain"]) == Decimal(e["loan"]) - Decimal("1000") - Decimal("8000")
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(table("lease_books")).where(table("lease_books").c.lease_id == lid))).first()
+    t: dict[str, Decimal] = {}
+    for j in b.journals:
+        t[j["account"]] = t.get(j["account"], Decimal(0)) + Decimal(j["debit"]) - Decimal(j["credit"])
+    assert sum(t.values()) == 0 and not t["slb_financing"] and t["slb_asset"] == Decimal("-8000")
+    assert -t["slb_gain"] == Decimal(e["gain"]) and not t.get("modification_gain_loss")
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        assert not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
+
+
+async def test_an_sme_with_a_price_to_buy_the_asset_back_has_a_loan(tid: str) -> None:
+    """IFRS for SMEs 23.51: the company keeps control, so the proceeds are a loan; the books, the nightly check and the
+    notes all say so."""
+    from komputy_workers.leases.disclosures import notes
+
+    await setup(tid)
+    async with tenant_tx(tid) as c:
+        await c.execute(table("lease_entities").update().where(table("lease_entities").c.tenant_id == tid).values(framework="SMES"))
+    lid = await approved_lease(tid, {**TERMS, "saleLeaseback": {"isSale": False, "carryingAmount": "0", "fairValue": "0", "proceeds": "25000", "repurchasePrice": "5000"}})
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(table("lease_books")).where(table("lease_books").c.lease_id == lid))).first()
+        pack = await notes(c, tid, "2027-12")
+    assert b.classification["class"] == "financing" and b.treatment == "capitalised"
+    assert Decimal(b.rows[-1]["slbClosing"]) == 0 and not any(j["account"] == "depreciation_expense" for j in b.journals)
+    slb = next(n for n in pack["notes"] if n["id"] == "slb")
+    assert "no sale is recognised" in slb["text"][0]
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        assert not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
+
+
+async def test_a_leaseback_that_was_not_a_sale_changes(tid: str) -> None:
+    await setup(tid)
+    lid = await approved_lease(tid, {**TERMS, "saleLeaseback": {"isSale": False, "carryingAmount": "0", "fairValue": "0", "proceeds": "25000"}})
     p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event={"event": "modification", "effectiveDate": "2028-06-01", "newAmount": "11000", "reason": "x"}, requestedBy=PREP)
     assert p["ok"] and p["segment"]["R0"] == "0.00" and Decimal(p["segment"]["gainLoss"]) < 0
 

@@ -92,6 +92,9 @@ async def calculate(payload: LeasesCalculatePayload, ctx: JobContext) -> dict:
         vt = table("lease_versions")
         fw = await sme.framework_of(conn, payload.tenantId)
         off_books, row = is_exempt(v), None
+        versions = [v] if v.event == "initial" else [*chain_of(vs), v]
+        if fw == sme.SMES and sme.financing(versions[0].terms):  # 23.51: a loan from the buyer, booked as IFRS 16.103 books it
+            fw = "IFRS16"
         if fw == sme.SMES:  # an SME's operating lease isn't on the balance sheet either, and its class decides, not the exemption
             ch = chain_of(vs)
             row = await sme.decision_of(conn, payload.tenantId, lease.id)

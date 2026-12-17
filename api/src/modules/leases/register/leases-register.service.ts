@@ -562,12 +562,13 @@ export class LeasesRegisterService {
       const e = await entityOf(tx, t);
       if (e?.framework !== "SMES") throw leaseInvalid("Finance and operating classification applies to companies on IFRS for SMEs. Change the framework in Settings first.");
       if (b.decision && !b.rationale.trim()) throw leaseInvalid("Say why the lease is a finance or an operating lease.", "rationale");
+      if ((vs[0]?.terms as { saleLeaseback?: { isSale?: boolean } } | null)?.saleLeaseback?.isSale === false)
+        throw leaseInvalid("There is no lease to classify: you can buy the asset back, so nothing was sold or leased and the proceeds are a loan (IFRS for SMEs 23.51).", "decision");
       const { changeFrom, changeFairValue, ...rest } = b.facts;
       if (changeFrom != null) {
         const v = vs.find((x) => x.n === changeFrom && x.status === "approved");
         if (!v || !["modification", "term"].includes(v.event)) throw leaseInvalid("Pick a change you and the lessor agreed to, and that is approved.", "decision");
         if (!b.decision) throw leaseInvalid("Say what the lease was until the change: a finance or an operating lease.", "decision");
-        if ((vs[0]?.terms as { saleLeaseback?: unknown } | null)?.saleLeaseback) throw leaseInvalid("Changing the class of a sale and leaseback isn't built yet. Record this one outside Komputy for now.", "decision");
       }
       // part of the asset sublet under a finance lease (Section 20, 20.17) can only come from a finance lease
       const blocked = financeSubleaseBlocks(vs, b.decision, changeFrom ?? null);
@@ -1175,7 +1176,7 @@ export class LeasesRegisterService {
       const { rev: _rev, ...event } = ev;
       const r = await this.py.run("leases.event_preview", { tenantId: t, leaseId, event, requestedBy: u.id });
       raiseEngineErrors(r.errors);
-      return { ok: r.ok, segment: r.segment, journals: r.journals, sublease: r.sublease ?? null, expense: (r.expense ?? null) as { before: string; after: string; endDate: string; loanReleased?: string } | null, impairment: r.impairment ?? null };
+      return { ok: r.ok, segment: r.segment, journals: r.journals, sublease: r.sublease ?? null, expense: (r.expense ?? null) as { before: string; after: string; endDate: string; loanReleased?: string } | null, impairment: r.impairment ?? null, slbEnd: r.slbEnd ?? null };
     })();
   }
 

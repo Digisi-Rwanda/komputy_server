@@ -92,6 +92,10 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
         terms["endDate"] = ev["newEndDate"]
     if ev.get("event") not in ("index", "term", "modification", "termination"):
         return None, {"event": "Unknown event type."}
+    s_ = slb.facts(terms)
+    if ev["event"] == "termination" and s_ is not None and not s_["isSale"] and ev.get("slbEnd"):  # what happened to the asset (103)
+        e = ev["slbEnd"] if isinstance(ev["slbEnd"], dict) else {}
+        terms["saleLeaseback"] = {**s_, "ended": {k: str(e[k]).strip() for k in ("outcome", "carryingAmount", "carryingRate") if e.get(k) not in (None, "")}}
     rate = ev.get("rate") or {}
     if ev["event"] in ("index", "termination") or exemption != "none":
         rate = last.rate  # index changes keep the original rate (IFRS 16.42(b)); termination and an expensed lease need none
@@ -166,7 +170,7 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
             return {**empty, "errors": {"event": "This lease has already ended."}}
         if (payload.event or {}).get("event") == impairment.EVENT:
             return await impairment_preview(conn, payload, lease, vs)
-        if await sme.framework_of(conn, payload.tenantId) == sme.SMES:
+        if await sme.framework_of(conn, payload.tenantId) == sme.SMES and not sme.financing(ch[0].terms):  # a loan from the buyer (23.51) is booked as IFRS 16.103 books it
             return await smes_preview(conn, payload, lease, vs)
         major = (await rules.params(conn, "sublease_classification", payload.event.get("effectiveDate") or "2019-01-01")).get("majorPartPct", 75)
         moved = await capitalise(conn, lease, vs, payload.event, major, exemption)
@@ -202,11 +206,21 @@ async def event_preview(payload: LeasesEventPreviewPayload, ctx: JobContext) -> 
         "errors": {},
         "ok": c.ok,
         "segment": seg,
-        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in (*(("initial",) if moved else ()), "remeasurement", "derecognition", "slb_change", "sublease_initial", "sublease_end")],
+        "journals": [j for j in c.journals if j["month"] == month and j["kind"] in (*(("initial",) if moved else ()), "remeasurement", "derecognition", "slb_change", "slb_sold", "sublease_initial", "sublease_end")],
+        **({"slbEnd": slb_end_preview(c, v, month)} if v.event == "termination" and slb.facts(v.terms) and not slb.facts(v.terms)["isSale"] else {}),
         "draft": draft_of(v),
         **({"sublease": {**sublease_preview(c, v, month), **({"headLiability": s2(c.segments[0].L0), "headRou": s2(c.segments[0].R0)} if moved else {})}} if v.event == "sublease" else {}),
         **({"sublease": end_preview(c.rows, v)} if v.event == "sublease_end" else {}),
     }
+
+
+def slb_end_preview(c: Any, v: Any, month: str) -> dict[str, Any]:
+    """Ending early a transfer that wasn't a sale: the loan that goes, what was paid, and the gain or loss."""
+    row = next((r for r in c.rows if r["month"] == month), {})
+    sold = slb.ended_sold(v.terms)
+    return {"outcome": "sold" if sold else "kept", "loan": s2(c.segments[-1].slb_released), "paid": s2(c.segments[-1].penalty),
+            "carryingAmount": s2(slb.carrying(sold)[0]) if sold else None,
+            "gain": row.get("slbGain") if sold else row.get("gainLoss")}
 
 
 async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any, vs: list[Any]) -> dict[str, Any]:

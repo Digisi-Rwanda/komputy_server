@@ -309,6 +309,13 @@
       "when": 1797513746932,
       "tag": "0043_sme_sublease_residual_value",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797529420465,
+      "tag": "0044_leaseback_endings_and_sme_repurchase",
+      "breakpoints": true
     }
   ]
 }

@@ -79,6 +79,12 @@
           "object",
           "null"
         ]
+      },
+      "slbEnd": {
+        "type": [
+          "object",
+          "null"
+        ]
       }
     },
     "required": [

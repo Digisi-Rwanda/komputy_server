@@ -13,7 +13,10 @@ recognised. Proceeds above fair value are extra financing from the buyer (101(b)
 below fair value are a prepayment of rent (101(a)). The adjustment is measured as proceeds less fair value (102(a)).
 
 The transfer is not a sale (103): the asset stays on the books and the proceeds are a financial liability under
-IFRS 9, at amortised cost, so the rent (and any repurchase price) repays it at its effective interest rate.
+IFRS 9, at amortised cost, so the rent (and any repurchase price) repays it at its effective interest rate. Ended
+early, either the company pays the loan off and keeps the asset: the loan's balance less what it pays is a gain or loss
+(IFRS 9.3.3.3); or the buyer keeps the asset, which is sold that day (IFRS 15): the loan's balance, less what is paid
+and less the asset's carrying amount then, is the gain or loss on the sale (terms saleLeaseback.ended, see sell_at_end).
 
 The financing is a fixed share of each contractual payment, decided at commencement, so later remeasurements of the
 lease never move it: 102A keeps the retained gain out of revised lease payments. A payment that falls away, because the
@@ -164,6 +167,63 @@ def carrying(s: dict[str, Any]) -> tuple[Decimal, Decimal | None, Decimal | None
         return ca, None, None
     with localcontext(CTX):
         return ca / rate, ca, rate
+
+
+END_OUTCOMES = ("kept", "sold")
+
+
+def ended_sold(t: dict[str, Any]) -> dict[str, Any] | None:
+    """How a transfer that wasn't a sale ended early, when the buyer kept the asset; else None."""
+    s = facts(t)
+    e = (s or {}).get("ended") if s is not None and not s["isSale"] else None
+    return e if isinstance(e, dict) and e.get("outcome") == "sold" else None
+
+
+def end_errors(e: Any, foreign: bool) -> dict[str, str]:
+    """The early end of a transfer that wasn't a sale: what happened to the asset, and its carrying amount if sold."""
+    if not isinstance(e, dict) or e.get("outcome") not in END_OUTCOMES:
+        return {"slbEnd": ("The transfer wasn't a sale, so the asset is still on your books and the rent repays a loan from the buyer (IFRS 16.103). "
+                           "Say what happened to the asset: you paid the loan off and keep it, or the buyer keeps it.")}
+    if e["outcome"] == "kept":
+        return {}
+    try:
+        ca, rate = D(e.get("carryingAmount")), D(e.get("carryingRate") or "0")
+    except ArithmeticError:
+        return {"slbEnd": "Enter the asset's carrying amount as a number."}
+    if e.get("carryingAmount") in (None, "") or ca < 0:
+        return {"slbEnd": "Enter what the asset stood at in your books that day (its carrying amount): it leaves them, sold to the buyer."}
+    if foreign and rate <= 0:
+        return {"slbRate": "Enter the exchange rate that day: your currency for one unit of the lease's."}
+    if not foreign and rate:
+        return {"slbRate": "The rent is in your own currency, so leave the exchange rate empty."}
+    return {}
+
+
+def sell_at_end(segs: list[Any], rows: list[dict[str, Any]], journals: list[dict[str, Any]]) -> None:
+    """A transfer that wasn't a sale, ended early with the buyer keeping the asset: the asset is sold that day. Its
+    carrying amount leaves the books, and the loan extinguished and anything paid make up the gain or loss on the sale,
+    booked to the sale and leaseback's gain account rather than as a lease change."""
+    last = segs[-1] if segs else None
+    e = ended_sold(last.terms) if last is not None and last.event == "termination" else None
+    if e is None:
+        return
+    ca, ca_fn, rate = carrying(e)
+    mk = month_key(last.start)
+    row = next((r for r in rows if r["month"] == mk), None)
+    if row is None:
+        return
+    for j in journals:
+        if j["month"] == mk and j["kind"] in ("slb_change", "derecognition") and j["account"] == "modification_gain_loss":
+            j["account"] = "slb_gain"
+    base = {"month": mk, "date": row["periodEnd"], "kind": "slb_sold", "memo": "Sale and leaseback ended: the buyer keeps the asset, sold that day (IFRS 16.103)"}
+    out = {**base, "account": "slb_asset", "debit": "0.00", "credit": s2(r2(ca))}
+    if ca_fn is not None:
+        out["functional"] = s2(-r2(ca_fn))
+        out["spot"] = str(rate)
+    if ca:
+        journals += [{**base, "account": "slb_gain", "debit": s2(r2(ca)), "credit": "0.00", **({"spot": str(rate)} if rate is not None else {})}, out]
+    row["slbGain"] = s2(D(row.get("slbGain") or "0") + D(row.get("gainLoss") or "0") - r2(ca))
+    row["gainLoss"] = "0.00"
 
 
 def facts(t: dict[str, Any]) -> dict[str, Any] | None:

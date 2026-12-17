@@ -394,18 +394,18 @@ async def validate_version(conn: AsyncConnection, lease: Any, v: Any, vs: list[A
             e["slbRate"] = "The rent is in your own currency, so leave the exchange rate empty."
         from komputy_workers.leases.sme import SMES, framework_of
 
-        if await framework_of(conn, lease.tenant_id) == SMES:  # Section 20: always a sale; the leaseback's class decides the profit
+        if await framework_of(conn, lease.tenant_id) == SMES:  # Section 20: a sale; the leaseback's class decides the profit
             s = slb.facts(t) or {}
-            if not s.get("isSale"):
-                e["slb"] = "Under IFRS for SMEs the sale is always recognised (20.32): only whether the leaseback is a finance or operating lease changes the profit."
-            elif D(s.get("repurchasePrice")) > 0:
-                e["slb"] = "A sale and leaseback with a repurchase price isn't built for IFRS for SMEs yet. Record this one outside Komputy for now."
+            if s.get("isSale") and D(s.get("repurchasePrice")) > 0:
+                e["slb"] = ("You can buy the asset back, so you keep control of it and the buyer never gets it (IFRS for SMEs 23.51): it isn't a sale. "
+                            "Answer No to whether it was a sale. The asset stays in your books and the proceeds are a loan the rent and the repurchase price repay.")
+            elif not s.get("isSale") and not D(s.get("repurchasePrice")) > 0:
+                e["slb"] = ("Under IFRS for SMEs the sale is recognised (20.32) unless you can buy the asset back (23.51): only whether the leaseback is a finance "
+                            "or operating lease changes the profit. Answer Yes, or enter the repurchase price.")
         elif exempt and s_.get("isSale"):
             needs_rate = True
-    if v.event == "termination" and (slb.facts(t) or {}).get("isSale") is False and not await smes(conn, lease.tenant_id):
-        e["event"] = ("The transfer wasn't a sale, so the asset is still on your books and the rent repays a loan from the buyer (IFRS 16.103). "
-                      "Ending it early means either you pay the loan off and keep the asset, or the buyer keeps the asset and it is sold that day. "
-                      "Komputy doesn't hold the asset's book value, so record this one outside Komputy.")
+    if v.event == "termination" and (slb.facts(t) or {}).get("isSale") is False:
+        e.update(slb.end_errors((slb.facts(t) or {}).get("ended"), bool(ent and lease.currency != ent.currency)))
     rate = v.rate or {}
     if needs_rate:
         if not rate.get("value"):

@@ -50,6 +50,8 @@ export class RateQueryDto extends dto(z.object({ start: z.string().max(10), end:
 export const EventIn = z.object({
   rev, event: z.enum(["index", "term", "modification", "termination", "sublease", "sublease_end", "impairment"]), effectiveDate: z.string().max(10), reason: z.string().max(2000).default(""),
   newAmount: decimal.optional(), newEndDate: z.string().max(10).optional(), rate: obj.optional(), scopeDecrease: decimal.optional(), terminationPenalty: decimal.optional(),
+  // ending early a sale and leaseback that was not a sale (IFRS 16.103): the loan was paid off and the asset kept, or the buyer keeps it
+  slbEnd: z.object({ outcome: z.enum(["kept", "sold"]), carryingAmount: decimal.optional(), carryingRate: decimal.optional() }).strict().optional(),
   // a sublease (IFRS 16 B58): the worker checks it and classifies it; classification is set only to differ from Komputy's suggestion
   sublease: z.object({
     sublessee: z.string().max(200), endDate: z.string().max(10), amount: decimal, frequency: z.enum(["monthly", "quarterly", "semiannual", "annual"]),
@@ -102,7 +104,7 @@ export const IdOut = z.object({ id: z.string() });
 export const CreatedOut = z.object({ id: z.string(), rev: z.number(), code: z.string() });
 export const RevOut = z.object({ rev: z.number() });
 export const CalcOut = z.object({ rev: z.number(), versionId: z.string(), liability: decimal.nullable(), rou: decimal.nullable(), checksOk: z.boolean(), computation: z.record(z.string(), z.unknown()).nullable() });
-export const PreviewOut = z.object({ ok: z.boolean(), segment: z.record(z.string(), z.unknown()).nullable(), journals: z.array(z.record(z.string(), z.unknown())), sublease: z.record(z.string(), z.unknown()).nullable(), expense: z.object({ before: z.string(), after: z.string(), endDate: z.string(), loanReleased: z.string().optional() }).nullable(), impairment: z.record(z.string(), z.unknown()).nullable() });
+export const PreviewOut = z.object({ ok: z.boolean(), segment: z.record(z.string(), z.unknown()).nullable(), journals: z.array(z.record(z.string(), z.unknown())), sublease: z.record(z.string(), z.unknown()).nullable(), expense: z.object({ before: z.string(), after: z.string(), endDate: z.string(), loanReleased: z.string().optional() }).nullable(), impairment: z.record(z.string(), z.unknown()).nullable(), slbEnd: z.object({ outcome: z.enum(["kept", "sold"]), loan: z.string(), paid: z.string(), carryingAmount: z.string().nullable(), gain: z.string() }).nullable().optional() });
 export const OkOut = z.object({ ok: z.literal(true) });
 export const DupOut = z.array(z.object({ id: z.string(), code: z.string(), name: z.string() }));
 export const RateOut = z.object({ value: z.string(), source: z.literal("curve"), curveVersion: z.number().nullable(), termYears: z.number() });

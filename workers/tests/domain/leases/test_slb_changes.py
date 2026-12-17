@@ -235,3 +235,47 @@ def test_in_another_currency_the_books_still_clear():
 def test_the_financing_is_worth_the_price_above_fair_value_at_the_start():
     sl, _ = slb.followed([short()], "periodic")
     assert r2(sl.balance("2026-01-01") + sl.at_commencement("2026-01-01")) == 100000 and sl.balance(("2026-01-01", BOUNDARY)) == sl.balance("2026-01-01")
+
+
+def _ended(e: dict, penalty: str = "20000") -> list[dict]:
+    first = _in(_terms(sale=False))
+    t = {**first["terms"], "saleLeaseback": {**first["terms"]["saleLeaseback"], "ended": e}}
+    return [first, _in(t, "2027-07-01", "termination", terminationPenalty=penalty)]
+
+
+def test_a_loan_from_the_buyer_paid_off_early_leaves_the_asset_where_it_is():
+    """103 and IFRS 9.3.3.3: the loan's balance less what is paid is a gain or loss; no asset moves."""
+    c = compute(_ended({"outcome": "kept"}), "periodic")
+    t = _totals(c.journals)
+    loan = c.segments[-1].slb_released
+    assert c.ok and loan > 0 and t["slb_financing"] == 0 and t["slb_asset"] == 0 and t["slb_gain"] == 0
+    assert {x["month"]: x for x in c.rows}["2027-07"]["gainLoss"] == str(r2(loan) - 20000)
+
+
+@pytest.mark.parametrize("ca", ["350000", "0"])
+def test_when_the_buyer_keeps_the_asset_it_is_sold_that_day(ca):
+    """103 then IFRS 15: the asset leaves at its carrying amount, and the loan extinguished less what is paid and less
+    that carrying amount is the gain or loss on the sale, not a lease change."""
+    c = compute(_ended({"outcome": "sold", "carryingAmount": ca}), "periodic")
+    t, loan = _totals(c.journals), r2(compute(_ended({"outcome": "kept"}), "periodic").segments[-1].slb_released)
+    assert c.ok and t["slb_financing"] == 0 and t["modification_gain_loss"] == 0
+    assert t["slb_asset"] == -D(ca) and -t["slb_gain"] == loan - 20000 - D(ca)
+    r = {x["month"]: x for x in c.rows}["2027-07"]
+    assert (r["gainLoss"], r["slbGain"]) == ("0.00", str(loan - 20000 - D(ca)))
+    assert sum((D(j["debit"]) - D(j["credit"]) for j in c.journals), D(0)) == 0
+
+
+def test_a_sale_at_the_end_in_another_currency_keeps_the_book_value_in_your_own():
+    c = compute(_ended({"outcome": "sold", "carryingAmount": "455000000", "carryingRate": "1300"}), "periodic")
+    out = next(j for j in c.journals if j["kind"] == "slb_sold" and j["account"] == "slb_asset")
+    assert (out["credit"], out["functional"], out["spot"]) == ("350000.00", "-455000000.00", "1300")
+    js = fx.translate(c.journals, {r["month"]: (D(1300), D(1300)) for r in c.rows}, "2029-12", "USD")
+    assert sum((D(j["debit"]) - D(j["credit"]) for j in js if j["account"] == "slb_asset" and j["kind"] == "slb_sold"), D(0)) == -455000000
+
+
+def test_ending_early_asks_what_happened_to_the_asset():
+    assert "Say what happened" in slb.end_errors(None, False)["slbEnd"]
+    assert "carrying amount" in slb.end_errors({"outcome": "sold"}, False)["slbEnd"]
+    assert slb.end_errors({"outcome": "sold", "carryingAmount": "100"}, True)["slbRate"]
+    assert slb.end_errors({"outcome": "sold", "carryingAmount": "100", "carryingRate": "1300"}, False)["slbRate"]
+    assert not slb.end_errors({"outcome": "kept"}, True) and not slb.end_errors({"outcome": "sold", "carryingAmount": "0"}, False)

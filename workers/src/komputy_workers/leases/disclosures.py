@@ -907,7 +907,21 @@ def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -
     text = []
     for lz in leases:
         m, comm = (lz.get("classification") or {}).get("saleLeaseback"), lz.get("commencement") or ""
-        if not m or comm < since or comm > end_date:
+        if not m or comm > end_date:
+            continue
+        if m["leaseback"] == "financing":  # 23.51: a loan from the buyer, as long as it is owed
+            lc = lz.get("fxFrom") or currency
+            rows = [r for r in lz.get("rows") or [] if r["month"] <= end_date[:7]]
+            owed = _d(rows[-1].get("slbClosing")) if rows else D0
+            if comm < since and not owed:
+                continue
+            rate = f" at an effective interest rate of {_d(m['effectiveRate']) * 100:.2f}%" if m.get("effectiveRate") else ""
+            text.append(f"On {comm} the company transferred {lz['name']} ({lz['code']}) for {lc} {m2(_d(m['proceeds']))} and leased it back, with a price of "
+                        f"{lc} {m2(_d(m['repurchasePrice']))} to buy it back. Because the company can buy it back it keeps control of the asset (23.51), "
+                        f"so no sale is recognised: the asset stays in property, plant and equipment and the proceeds are a loan repaid by the rent and the "
+                        f"repurchase price{rate}. {lc} {m2(owed)} was owed on it at {end_date}.")
+            continue
+        if comm < since:
             continue
         kind = "a finance lease" if m["leaseback"] == "finance" else "an operating lease"
         lc = lz.get("fxFrom") or currency  # the sale's figures are in the lease's currency
@@ -925,6 +939,10 @@ def sme_slb_note(leases: list[dict], since: str, end_date: str, currency: str) -
         joined = "; ".join(parts)
         if lc != currency:
             joined += (f" (amounts in {lc}; in {currency} the price is translated at the rate for the month of the sale, the asset leaves at its carrying amount and deferred amounts are released at the rate they were deferred at)" if parts else "")
+        moved = (lz.get("classification") or {}).get("changeDate")
+        if moved and moved <= end_date and (_d(m["deferredGain"]) or _d(m["deferredLoss"])):  # 20.8: the class changed, the sale didn't
+            joined += (f"; the leaseback became {'an operating' if m['leaseback'] == 'finance' else 'a finance'} lease on {moved}, and what was "
+                       "deferred at the sale goes on being released as it was set then")
         text.append(line + (joined[:1].upper() + joined[1:] + "." if parts else "No profit or loss arose."))
     if not text:
         return None

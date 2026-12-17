@@ -108,7 +108,7 @@ AGREED = ("modification", "term")  # what lessee and lessor agree to change; an 
 def change_index(chain: list[Any], row: Any) -> int | None:
     """Where an operating lease became a finance lease, in its approved versions: the agreed change a reviewer named (20.8)."""
     n = (row.facts or {}).get("changeFrom") if row is not None and row.decision == "operating" else None
-    if n is None or slb_facts(chain[0].terms):
+    if n is None or financing(chain[0].terms):
         return None
     return next((i for i, v in enumerate(chain) if i and v.n == int(n) and v.event in AGREED), None)
 
@@ -231,6 +231,27 @@ def contingent_journals(rent: dict[str, Decimal]) -> list[dict[str, Any]]:
 def slb_facts(terms: dict[str, Any]) -> dict[str, Any] | None:
     s = terms.get("saleLeaseback")
     return s if isinstance(s, dict) and s.get("isSale") is not None else None
+
+
+def financing(terms: dict[str, Any]) -> bool:
+    """A sale and leaseback with a price to buy the asset back: the seller keeps control (23.51), so nothing is sold and
+    nothing is leased. The asset stays in the books and the proceeds are a loan the rent and the repurchase price repay
+    (Section 11), booked as IFRS 16.103 books a transfer that isn't a sale."""
+    s = slb_facts(terms)
+    return bool(s) and not s["isSale"]
+
+
+def financing_class(chain: list[Any], c: Any) -> dict[str, Any]:
+    """The classification stored for such a loan: no lease to classify, and what the note says about it."""
+    s = slb_facts(chain[0].terms) or {}
+    sl = c.segments[0].slb if c.segments else None
+    return {"class": "financing", "suggested": "financing", "decided": True, "facts": {}, "inflationLinked": False,
+            "reasons": ["The company can buy the asset back, so it keeps control of it and nothing is sold (IFRS for SMEs 23.51): "
+                        "the asset stays in the books and the proceeds are a loan repaid by the rent and the repurchase price."],
+            "saleLeaseback": {"leaseback": "financing", "proceeds": s2(D(s.get("proceeds"))), "fairValue": s2(D(s.get("fairValue"))),
+                              "carryingAmount": s2(D(s.get("carryingAmount"))), "repurchasePrice": s2(D(s.get("repurchasePrice"))),
+                              "effectiveRate": str(sl.rate) if sl is not None else None,
+                              "recognised": "0.00", "deferredGain": "0.00", "deferredLoss": "0.00"}}
 
 
 def without_slb(inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -396,8 +417,8 @@ def slb_measure(s: dict[str, Any], cls: str) -> dict[str, Any]:
             **({"carryingFunctional": s2(ca_fn), "carryingRate": str(ca_rate)} if ca_fn is not None else {})}
 
 
-def _term_months(terms: dict[str, Any]) -> list[str]:
-    out, m, last = [], month_key(terms["commencementDate"]), month_key(terms["endDate"])
+def _term_months(terms: dict[str, Any], first: str = "", last: str = "") -> list[str]:
+    out, m, last = [], first or month_key(terms["commencementDate"]), last or month_key(terms["endDate"])
     while m <= last:
         out.append(m)
         m = next_month_key(m)
@@ -418,22 +439,47 @@ def _spread(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
     return out
 
 
-def slb_releases(m: dict[str, Any], terms: dict[str, Any]) -> dict[str, tuple[Decimal, Decimal]]:
-    """Month -> (deferred gain released, deferred loss released). The gain goes straight-line over the lease term; the
-    loss in proportion to the rent (20.34)."""
-    months = _term_months(terms)
+def _rent_weights(terms: dict[str, Any], months: list[str]) -> list[Decimal]:
     rent: dict[str, Decimal] = defaultdict(lambda: D(0))
     for f in build_cash_flows(terms):
         rent[f.date[:7]] += f.amount
     weights = [rent[mk] for mk in months]
-    if not any(weights):
-        weights = [D(1)] * len(months)
-    g = _spread(D(m["deferredGain"]), [D(1)] * len(months))
-    lo = _spread(D(m["deferredLoss"]), weights)
-    return {mk: (g[i], lo[i]) for i, mk in enumerate(months)}
+    return weights if any(weights) else [D(1)] * len(months)
 
 
-def slb_journals(m: dict[str, Any], terms: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Decimal]]:
+def term_changes(chain: list[Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """(month of the change, last month of the term from then, the terms then) for each agreed change that moves the end
+    of the lease; a termination ends it that month."""
+    out, end = [], month_key(chain[0].terms["endDate"])
+    for v in chain[1:]:
+        if v.event not in (*AGREED, "termination"):
+            continue
+        on = month_key(v.effective_date.isoformat())
+        last = on if v.event == "termination" else month_key(v.terms["endDate"])
+        if last != end:
+            out.append((on, max(last, on), v.terms))
+            end = last
+    return out
+
+
+def slb_releases(m: dict[str, Any], terms: dict[str, Any], changes: list[tuple[str, str, dict[str, Any]]] = ()) -> dict[str, tuple[Decimal, Decimal]]:
+    """Month -> (deferred gain released, deferred loss released). The gain goes straight-line over the lease term; the
+    loss in proportion to the rent (20.34). When an agreed change moves the end of the lease, what is still deferred goes
+    over the term as it now stands, from the month of the change; when the lease ends early, all of it that month."""
+    months = _term_months(terms)
+    g = dict(zip(months, _spread(D(m["deferredGain"]), [D(1)] * len(months)), strict=True))
+    lo = dict(zip(months, _spread(D(m["deferredLoss"]), _rent_weights(terms, months)), strict=True))
+    for on, last, t in changes:
+        left_g = sum((x for k, x in g.items() if k >= on), D(0))
+        left_lo = sum((x for k, x in lo.items() if k >= on), D(0))
+        g, lo = {k: x for k, x in g.items() if k < on}, {k: x for k, x in lo.items() if k < on}
+        tail = _term_months(t, on, last)
+        g |= dict(zip(tail, _spread(left_g, [D(1)] * len(tail)), strict=True))
+        lo |= dict(zip(tail, _spread(left_lo, _rent_weights(t, tail)), strict=True))
+    return {mk: (g.get(mk, D(0)), lo.get(mk, D(0))) for mk in sorted(set(g) | set(lo))}
+
+
+def slb_journals(m: dict[str, Any], terms: dict[str, Any], changes: list[tuple[str, str, dict[str, Any]]] = ()) -> tuple[list[dict[str, Any]], dict[str, Decimal]]:
     """The sale (the profit recognised now is the balancing line) and each month's release. Also month -> profit or
     loss from the sale and leaseback (a gain is positive)."""
     comm = terms["commencementDate"]
@@ -452,7 +498,7 @@ def slb_journals(m: dict[str, Any], terms: dict[str, Any]) -> tuple[list[dict[st
                 j["spot"] = str(m["carryingRate"])
     pl: dict[str, Decimal] = defaultdict(lambda: D(0))
     pl[mk0] += now
-    for mk, (g, lo) in slb_releases(m, terms).items():
+    for mk, (g, lo) in slb_releases(m, terms, changes).items():
         base = {"month": mk, "date": month_end(mk), "kind": "slb", "memo": "Sale and leaseback: deferred amount released (IFRS for SMEs 20.33-20.34)"}
         _pair(out, base, "slb_deferred_gain", "slb_gain", g)
         _pair(out, base, "slb_gain", "slb_deferred_loss", lo)
@@ -560,6 +606,12 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
 
     first = chain[0]
     sale = slb_facts(first.terms)
+    if financing(first.terms):  # 23.51: no sale and no lease, a loan from the buyer
+        from komputy_workers.leases.common import segment_inputs
+
+        c = compute(segment_inputs(chain), dc)
+        return {"treatment": "capitalised", "classification": financing_class(chain, c), "rows": c.rows, "journals": c.journals,
+                "segments": [s.to_json() for s in c.segments], "ok": c.ok}
     sublet = let_out(chain[-1].terms)
     base = head_inputs(base_chain(chain))
     c0 = compute(base[:1], dc)
@@ -571,13 +623,12 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
         cl["saleLeaseback"] = slb_m
     k = change_index(chain, row) if cl["class"] == "operating" else None
     out = released_index(chain, row)
-    if not slb_m:
-        cl["changes"] = retest(chain, cl["facts"], guide, dc)
+    cl["changes"] = retest(chain, cl["facts"], guide, dc)
     if cl["class"] == "operating" and k is None:
         as_paid = cl["inflationLinked"]
         journals = operating_journals(head_inputs(chain), as_paid) + sublease.exempt_books(sublet)[1]
         if slb_m:
-            journals += slb_journals(slb_m, first.terms)[0]
+            journals += slb_journals(slb_m, first.terms, term_changes(chain))[0]
         return {"treatment": "operating_as_paid" if as_paid else "operating", "classification": cl, "rows": [],
                 "journals": journals, "segments": [], "ok": True}
     if k is not None:
@@ -606,13 +657,16 @@ async def sme_books(conn: Any, chain: list[Any], row: Any, dc: str) -> dict[str,
         journals += exempt_chain_expense(ops)
         treatment = "operating_as_paid" if ops[0]["asPaid"] else "operating"
     if slb_m:  # 20.33: the profit is deferred over the lease term; the leased asset is measured as any finance lease
-        extra, pl = slb_journals(slb_m, first.terms)
+        # A later change of class (20.8) leaves what the sale deferred as it was measured at the sale, with the class the
+        # leaseback had then; only a change to the term moves when the rest of it is released.
+        extra, pl = slb_journals(slb_m, first.terms, term_changes(chain))
         journals += extra
-        left = D(slb_m["deferredGain"]) - D(slb_m["deferredLoss"])
+        left, mk0, still = D(slb_m["deferredGain"]) - D(slb_m["deferredLoss"]), month_key(first.terms["commencementDate"]), {}
+        for mk in sorted(set(pl) | {r["month"] for r in rows}):
+            left -= pl.get(mk, D(0)) - (D(slb_m["recognised"]) if mk == mk0 else D(0))
+            still[mk] = left
         for r in rows:
-            g = pl.get(r["month"], D(0))
-            left -= g - (D(slb_m["recognised"]) if r["month"] == month_key(first.terms["commencementDate"]) else D(0))
-            r["slbGain"], r["slbDeferred"] = s2(g), s2(left)
+            r["slbGain"], r["slbDeferred"] = s2(pl.get(r["month"], D(0))), s2(still[r["month"]])
     if len(base) < len(full):
         rent = contingent_rent(c.rows, compute(full, dc).rows)
         for r in rows:
