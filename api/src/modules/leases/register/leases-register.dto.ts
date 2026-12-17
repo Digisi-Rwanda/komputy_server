@@ -57,6 +57,8 @@ export const EventIn = z.object({
     classificationReason: z.string().max(2000).default(""),
     // IFRS for SMEs: what the part sublet is worth on the day, for the rate implicit in a finance sublease (20.17)
     fairValue: decimal.optional(),
+    // and what it will be worth when it comes back, if it ends before your own lease (unguaranteed residual value, 20.17(b))
+    residualValue: decimal.optional(),
   }).strict().optional(),
   // a sublease that ended early: which one (its place in the lease's list) and what was paid on leaving (negative: paid to the sublessee)
   subleaseEnd: z.object({ index: z.number().int().min(0).max(999), fee: decimal.default("0") }).strict().optional(),

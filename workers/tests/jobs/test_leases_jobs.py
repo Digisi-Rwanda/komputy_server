@@ -638,6 +638,39 @@ async def test_an_sme_sublets_part_of_a_finance_lease_under_a_finance_lease(tid:
     assert next(c for c in pack["checklist"] if c["item"] == "sme_finance_subleases")["status"] == "included"
 
 
+async def test_an_sme_finance_sublease_gives_back_what_is_left_when_it_ends(tid: str) -> None:
+    """20.17(b): the residual value is in the rate and the receivable, comes back onto the asset the day after the
+    sublease ends, and the nightly check agrees."""
+    from komputy_workers.leases.disclosures import notes
+    from komputy_workers.runtime.db import metadata
+
+    await setup(tid)
+    lid = await approved_lease(tid)
+    async with tenant_tx(tid) as c:
+        await c.execute(table("lease_entities").update().where(table("lease_entities").c.tenant_id == tid).values(framework="SMES"))
+        await c.run_sync(lambda s: metadata.reflect(s, only=["lease_classifications"], extend_existing=True))
+        await c.execute(metadata.tables["lease_classifications"].insert().values(
+            lease_id=lid, tenant_id=tid, decision="finance", facts={"economicLifeYears": "2.5"}, rationale="Three years of a 2.5-year life is all of it", decided_by=REV))
+    await run(calculate, "leases.calculate", tid, tenantId=tid, leaseId=lid, versionId=None, mode="books", requestedBy=REV)
+    sub = {"sublessee": "Kiosk", "endDate": "2028-12-31", "amount": "5000", "frequency": "annual", "timing": "arrears", "share": "0.5",
+           "fairValue": "6000", "residualValue": "1500", "classification": "finance", "classificationReason": "They run it as their own"}
+    ask = {"event": "sublease", "effectiveDate": "2028-01-01", "reason": "Half sublet for a year", "sublease": sub}
+    p = await run(event_preview, "leases.event_preview", tid, tenantId=tid, leaseId=lid, event=ask, requestedBy=PREP)
+    s = p["sublease"]
+    assert (s["classification"], s["suggested"], s["residualValue"], s["netInvestment"]) == ("finance", "operating", "1500", "6000.00")
+    await start_event(tid, lid, ask)
+    await run(verify_books, "leases.verify_books", "")
+    async with tenant_tx(tid) as c:
+        b = (await c.execute(select(table("lease_books")).where(table("lease_books").c.lease_id == lid))).first()
+        assert not (await c.execute(select(table("leases").c.verification_failed).where(table("leases").c.id == lid))).scalar()
+        pack = await notes(c, tid, "2028-06")
+    rows = {r["month"]: r for r in b.rows}
+    assert rows["2028-12"]["subleaseNetInvestment"] == "1500.00" and rows["2029-01"]["subleaseReturned"] == "1500.00"
+    assert rows["2029-12"]["rouClosing"] == "0.00" and Decimal(rows["2029-01"]["depreciation"]) > Decimal(rows["2028-12"]["depreciation"])
+    t = {r["label"]: r["values"][0] for r in {n["id"]: n for n in pack["notes"]}["finance_subleases"]["tables"][1]["rows"]}
+    assert t["Unguaranteed residual values (undiscounted)"] == "1500.00" and t["Gross investment"] == "6500.00"
+
+
 async def test_an_expensed_leaseback_changes_is_sublet_and_goes_onto_the_balance_sheet(tid: str) -> None:
     """IFRS 16.6-7, 98-103: each change through the form's preview, its approval, the books and the notes."""
     from komputy_workers.leases.disclosures import notes

@@ -631,7 +631,7 @@ async def notes(conn: Any, tenant_id: str, period: str | None) -> dict[str, Any]
             except fx.MissingRate:
                 pass  # stays in its own currency; build() warns that it isn't translated
         sub_future: list[tuple[str, Decimal, Decimal, Decimal]] = []
-        fin_pv: list[tuple[str, Decimal, Decimal]] = []
+        fin_pv: list[tuple] = []
         if subs:
             dc = dc or await day_count(conn, tenant_id)
             comm = ("" if released else moved) or (first.terms or {}).get("commencementDate") or ""
@@ -847,32 +847,43 @@ def sme_finance_sublease_note(leases: list[dict], now: dict, key: str, end_date:
     if not subs:
         return None
     gross, pv = {b: D0 for b, _ in SME_BANDS}, {b: D0 for b, _ in SME_BANDS}
+    resid = resid_pv = D0  # unguaranteed residual values: in the gross investment, not in the minimum lease payments
     for lz in leases:
-        for m, g, p in lz.get("subFinPv") or []:
+        for m, g, p, *kind in lz.get("subFinPv") or []:
             b = next(b for b, lim in SME_BANDS if months_apart(key, m) <= lim)
             gross[b] += g
-            pv[b] += p
+            if kind and kind[0] == "residual":
+                resid, resid_pv = resid + g, resid_pv + p
+            else:
+                pv[b] += p
     g_total, ni = sum(gross.values(), D0), now["sub"]["niClosing"]  # the receivable as booked, to the cent
-    shift = ni - sum(pv.values(), D0)  # rounding: the bands are exact, the books are rounded month by month
-    if shift and pv:
+    resid_pv = resid_pv.quantize(Decimal("0.01"))
+    shift = ni - resid_pv - sum(pv.values(), D0)  # rounding: the bands are exact, the books are rounded month by month
+    if shift:
         last = next((b for b, _ in reversed(SME_BANDS) if pv[b]), SME_BANDS[0][0])
         pv[last] += shift
     text = [f"{lz['code']} {lz['name']}: {'all' if _d(s.get('share') or '1') == 1 else f'{_d(s.get("share")) * 100:.0f}%'} of the asset {'was' if s.get('ended') else 'is'} sublet to {s['sublessee']} "
             f"from {s['start']} to {s['endDate']} under a finance lease, at an interest rate implicit in it of {_d(s.get('rate')) * 100:.2f}%"
             + (f", the rent rising {_d(s.get('escalationPct')).normalize():f}% a year" if _d(s.get("escalationPct")) else "") + "."
-            + (f" It ended early on {s['ended']}." if s.get("ended") else "") for lz, s in subs]
-    text.append("No unguaranteed residual value accrues to the company, the subleases have no contingent rent, and no allowance for uncollectable payments is recorded.")
+            + (f" It ended early on {s['ended']}." if s.get("ended") else
+               f" It is expected to be worth {_d(s['residualValue']):,.2f} when it comes back, an unguaranteed residual value." if _d(s.get("residualValue")) else "")
+            for lz, s in subs]
+    text.append(("Unguaranteed residual values accrue to the company as shown below; the subleases" if resid else "No unguaranteed residual value accrues to the company, the subleases")
+                + " have no contingent rent, and no allowance for uncollectable payments is recorded.")
     return {"id": "finance_subleases", "title": "Space sublet under finance leases", "refs": "IFRS for SMEs 20.17-20.19, 20.23", "text": text, "tables": [
-        {"title": "Payments still to be received", "columns": ["", "Gross investment", "Present value"],
-         "rows": [*[_row(b, gross[b], pv[b]) for b, _ in SME_BANDS], _row("Total", g_total, ni, kind="total")]},
+        {"title": "Payments still to be received", "columns": ["", "Gross investment", "Present value of minimum lease payments"],
+         "rows": [*[_row(b, gross[b], pv[b]) for b, _ in SME_BANDS], _row("Total", g_total, ni - resid_pv, kind="total")]},
         {"title": "Net investment in finance subleases", "columns": ["", f"At {end_date}"], "rows": [
-            _row("Gross investment", g_total), _row("Less: unearned finance income", ni - g_total), _row("Unguaranteed residual values", D0),
-            _row("Net investment (receivable)", ni, kind="total")]}]}
+            _row("Gross investment", g_total), _row("Less: unearned finance income", ni - g_total),
+            _row("Net investment (receivable)", ni, kind="total"), _row("Of which: present value of minimum lease payments", ni - resid_pv),
+            _row("Of which: present value of unguaranteed residual values", resid_pv), _row("Unguaranteed residual values (undiscounted)", resid)]}]}
 
 
-def finance_sublease_pv(subs: list[dict], comm: str, dc: str, key: str, rate: Decimal = Decimal(1)) -> list[tuple[str, Decimal, Decimal]]:
+def finance_sublease_pv(subs: list[dict], comm: str, dc: str, key: str, rate: Decimal = Decimal(1)) -> list[tuple]:
     """Each payment a finance sublease still has to make after month `key`, and what it is worth at the period end at
-    the rate implicit in the sublease (20.23(a)), at `rate` (the closing rate, when the notes translate the lease)."""
+    the rate implicit in the sublease (20.23(a)), at `rate` (the closing rate, when the notes translate the lease). An
+    unguaranteed residual value still to come back is one more, marked "residual"."""
+    from dataclasses import replace
     from decimal import localcontext
 
     from komputy_workers.leases.domain import sublease
@@ -885,7 +896,9 @@ def finance_sublease_pv(subs: list[dict], comm: str, dc: str, key: str, rate: De
         for s in (sublease.Sublease.of(x) for x in subs if x.get("classification") == "finance"):
             for f in sublease.receipts(s):
                 if pos(f) > at and not (s.ended and f.at >= s.ended):
-                    out.append((f.at[:7], f.amount * rate, sublease.net_investment(s, [f], at, comm, dc) * rate))
+                    out.append((f.at[:7], f.amount * rate, sublease.net_investment(replace(s, residual=Decimal(0)), [f], at, comm, dc) * rate))
+            if s.residual and not s.ended and s.back > at[0]:
+                out.append((s.back[:7], s.residual * rate, sublease.net_investment(s, [], at, comm, dc) * rate, "residual"))
     return out
 
 

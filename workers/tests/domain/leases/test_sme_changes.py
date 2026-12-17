@@ -217,6 +217,46 @@ def test_a_finance_sublease_that_ends_early_gives_the_asset_back(world):
     assert world.preview(event="sublease", effectiveDate="2027-02-01", sublease={**SUB, "share": "1", "fairValue": "4000", "endDate": "2027-12-31"})["sublease"]["classification"] == "finance"
 
 
+def test_what_comes_back_at_the_end_is_in_the_rate_and_the_books(world):
+    """20.17(b): an unguaranteed residual value. The rate makes the rent and what comes back worth the fair value, the
+    receivable runs down to that value, and it becomes the asset again the day after the sublease ends."""
+    world.decision, world.facts = "finance", {"economicLifeYears": 10}
+    ask = {"event": "sublease", "effectiveDate": "2026-01-01", "sublease": {**SUB, "fairValue": "9000"}}
+    o = world.preview(**ask)
+    assert o["sublease"]["classification"] == "operating" and "7,200 today even before discounting" in o["sublease"]["basis"]
+    mine = {**SUB, "fairValue": "9000", "classification": "finance", "classificationReason": "They carry the risk"}
+    assert "residual value" in world.preview(**{**ask, "sublease": mine})["errors"]["fairValue"]  # 7,200 of rent can't be worth 9,000
+    o = world.preview(**{**ask, "sublease": {**mine, "residualValue": "3000"}})
+    assert (o["sublease"]["classification"], o["sublease"]["suggested"], o["sublease"]["netInvestment"]) == ("finance", "operating", "9000.00")
+    assert "at the rate implicit in the sublease" in o["sublease"]["basis"]
+    assert "nothing comes back" in world.preview(**{**ask, "sublease": {**mine, "residualValue": "3000", "endDate": "2027-12-31"}})["errors"]["residualValue"]
+    assert world.preview(**{**ask, "sublease": {**mine, "residualValue": "-1"}})["errors"]["residualValue"]
+    plain = world.books()
+    o = world.approve(**{**ask, "sublease": {**mine, "residualValue": "2000"}})
+    assert o["sublease"]["residualValue"] == "2000"
+    b = world.books()
+    balanced(b["journals"])
+    rows, before = {r["month"]: r for r in b["rows"]}, {r["month"]: r for r in plain["rows"]}
+    assert rows["2027-06"]["subleaseNetInvestment"] == "2000.00" and rows["2027-07"]["subleaseReturned"] == "2000.00"
+    assert D(rows["2027-07"]["rouClosing"]) - D(rows["2027-06"]["rouClosing"]) == 2000 - D(rows["2027-07"]["depreciation"])
+    assert D(rows["2027-08"]["depreciation"]) > D(before["2027-08"]["depreciation"]) / 2  # the half that came back is depreciated again
+    assert [r["liabClosing"] for r in b["rows"]] == [r["liabClosing"] for r in plain["rows"]]
+    assert net(b["journals"], "sublease_receivable") == 0 and net(b["journals"], "sublease_cash") == 7200
+    assert -net(b["journals"], "sublease_finance_income") == 7200 + 2000 - 9000
+    assert rows["2027-12"]["rouClosing"] == "0.00" and net(b["journals"], "rou_cost") + net(b["journals"], "rou_accdep") == 0
+    # the space it gives back can be sublet again in full once it is back
+    assert not world.preview(event="sublease", effectiveDate="2027-07-01", sublease={**SUB, "share": "1", "endDate": "2027-12-31"})["errors"]
+    subs = sme.let_out(world.vs[-1].terms, finance=True)["subleases"]
+    lz = {"code": "L1", "name": "Shop", "assetClass": "property", "currency": "USD", "exempt": None, "rows": b["rows"], "expense": {}, "paid": {}, "rate": D("0.10"),
+          "options": [], "indexLinked": False, "subleases": subs, "impairments": [], "commencement": "2025-01-01",
+          "subFuture": sublease_future(b["rows"], subs, "2025-01-01", "periodic", "2026-12"), "subFinPv": finance_sublease_pv(subs, "2025-01-01", "periodic", "2026-12")}
+    note = {n["id"]: n for n in build_smes([lz], "2026-12", 1, "USD", list(SME_ITEMS))["notes"]}["finance_subleases"]
+    t = {r["label"]: r["values"][0] for r in note["tables"][1]["rows"]}
+    assert note["tables"][0]["rows"][-1]["values"][0] == "4400.00" and t["Unguaranteed residual values (undiscounted)"] == "2000.00"
+    assert D(t["Of which: present value of minimum lease payments"]) + D(t["Of which: present value of unguaranteed residual values"]) == D(t["Net investment (receivable)"])
+    assert t["Net investment (receivable)"] == rows["2026-12"]["subleaseNetInvestment"] and "2,000.00 when it comes back" in note["text"][0]
+
+
 def test_the_notes_show_a_finance_sublease(world):
     world.decision, world.facts = "finance", {"economicLifeYears": "1.8"}
     world.approve(event="sublease", effectiveDate="2026-01-01", sublease={**SUB, "fairValue": "6500"})
@@ -232,6 +272,7 @@ def test_the_notes_show_a_finance_sublease(world):
     ni = {r["label"]: r["values"][0] for r in note["finance_subleases"]["tables"][1]["rows"]}
     closing = {r["month"]: r for r in b["rows"]}["2026-12"]["subleaseNetInvestment"]
     assert fin["Not later than one year"][0] == "2400.00" and fin["Total"] == ["2400.00", closing] == ["2400.00", ni["Net investment (receivable)"]]
+    assert ni["Unguaranteed residual values (undiscounted)"] == "0.00" and "No unguaranteed residual value" in note["finance_subleases"]["text"][-1]
     assert D(ni["Less: unearned finance income"]) == D(closing) - 2400 and "15.86%" in note["finance_subleases"]["text"][0]
     assert "Stall" in note["subleases"]["text"][0] and "Cafe" not in str(note["subleases"]["text"])
     pl = {r["label"]: r["values"][0] for r in note["pl"]["tables"][0]["rows"]}

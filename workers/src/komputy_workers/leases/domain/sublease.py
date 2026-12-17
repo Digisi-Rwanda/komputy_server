@@ -23,8 +23,10 @@ own currency; fx.py translates them like the head lease's journals.
 
 Simplifications, stated in the rulebook: the rent is a fixed amount per period, or one that rises by a fixed
 percentage on each anniversary of the sublease; a finance
-sublease that ends before the head lease leaves no unguaranteed residual value in the net investment (nil); and
-the sublease's own initial direct costs are not added.
+sublease that ends before the head lease leaves no unguaranteed residual value in the net investment (nil), except
+under IFRS for SMEs, where the preparer may give what the part sublet will be worth when it comes back
+("residualValue", 20.17(b)): that is in the net investment, and on the day after the sublease ends what is left of the
+receivable, which is then that value, becomes the asset again; and the sublease's own initial direct costs are not added.
 """
 
 from __future__ import annotations
@@ -78,12 +80,19 @@ class Sublease:
     escalation: Decimal = ZERO  # per cent a year, on each anniversary of the sublease
     ended: str = ""  # ended early: the first day the space is back
     end_fee: Decimal = ZERO  # paid by the sublessee on leaving; negative when paid to them
+    residual: Decimal = ZERO  # IFRS for SMEs: unguaranteed residual value, what comes back the day after it ends (20.17(b))
 
     @classmethod
     def of(cls, s: dict[str, Any]) -> Sublease:
         return cls(s["start"], s["endDate"], D(s["amount"]), s["frequency"], s["timing"], D(s.get("share") or "1"),
                    s["classification"], D(s.get("rate") or "0"), s.get("sublessee") or "", D(s.get("escalationPct") or "0"),
-                   s.get("ended") or "", D(s.get("endFee") or "0"))
+                   s.get("ended") or "", D(s.get("endFee") or "0"), D(s.get("residualValue") or "0"))
+
+    @property
+    def back(self) -> str:
+        """The first day what was sublet is back: the day it ended early, or the day after it ends when something
+        comes back then (a residual value); empty when nothing does."""
+        return self.ended or (add_days(self.end, 1) if self.residual and self.classification == "finance" else "")
 
 
 def of_terms(terms: dict[str, Any]) -> list[Sublease]:
@@ -104,10 +113,18 @@ def last_day(s: dict[str, Any]) -> str:
     return add_days(s["ended"], -1) if s.get("ended") else s["endDate"]
 
 
+def gone_share(others: list[dict[str, Any]], on: str) -> Decimal:
+    """The share of the asset finance subleases have taken off the books and not given back by `on`."""
+    return sum((D(o.get("share") or "1") for o in others if o["classification"] == "finance" and not o.get("ended")
+                and not (D(o.get("residualValue") or "0") and add_days(o["endDate"], 1) <= on)), ZERO)
+
+
 def net_investment(s: Sublease, flows: list[Any], x: Point, comm: str, dc: str) -> Decimal:
-    """The rent still to come after the point `x`, discounted to it."""
+    """The rent still to come after the point `x`, and any residual value still to come back, discounted to it."""
     tx = tau(comm, x[0], dc)
-    return sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if pos(f) > x), ZERO)
+    rent = sum((f.amount * (ONE + s.rate) ** (tx - tau(comm, f.at, dc)) for f in flows if pos(f) > x), ZERO)
+    on = add_days(s.end, 1)
+    return rent + (s.residual * (ONE + s.rate) ** (tx - tau(comm, on, dc)) if s.residual and x[0] <= on else ZERO)
 
 
 def returned(terms: dict[str, Any], on: str, comm: str, dc: str) -> Decimal:
@@ -115,7 +132,7 @@ def returned(terms: dict[str, Any], on: str, comm: str, dc: str) -> Decimal:
     immediately before it does (80(a)(ii)). Rent due that day isn't received any more, so it is part of it."""
     with localcontext(CTX):
         return sum((net_investment(s, receipts(s), (on, MONTH_END), comm, dc) for s in of_terms(terms)
-                    if s.ended == on and s.classification == "finance"), ZERO)
+                    if s.back == on and s.classification == "finance"), ZERO)
 
 
 def end_errors(subs: list[dict[str, Any]], index: Any, fee: Any, effective: str) -> dict[str, str]:
@@ -171,7 +188,7 @@ def errors(s: dict[str, Any], effective: str, head: dict[str, Any], others: list
         e["share"] = "The share sublet is more than 0% and at most 100% of the asset."
     elif not e.get("subleaseEnd"):
         busy = sum((D(o.get("share") or "1") for o in others if o["start"] <= end and effective <= last_day(o)), ZERO)
-        gone = sum((D(o.get("share") or "1") for o in others if o["classification"] == "finance" and not o.get("ended")), ZERO)
+        gone = gone_share(others, effective)
         if busy + share > 1 or gone + share > 1:
             e["share"] = "More of the asset would be sublet than you lease. Check the share against your other subleases."
     if s.get("classification") not in (None, "", "finance", "operating"):
@@ -219,14 +236,13 @@ def record(s: dict[str, Any], effective: str, head: dict[str, Any], rate: str, m
 
 
 def implicit_rate(s: dict[str, Any], start: str, comm: str, fair_value: Decimal, dc: str) -> Decimal | None:
-    """The rate implicit in a sublease (IFRS for SMEs glossary): the one at which the rent still to be received is worth
-    the fair value of what is sublet, on the day it starts, with no unguaranteed residual value. None when the rent adds
-    up to no more than the fair value: then something would come back worth more than nothing, which Komputy doesn't
-    measure."""
+    """The rate implicit in a sublease (IFRS for SMEs glossary): the one at which the rent still to be received and the
+    unguaranteed residual value (s["residualValue"], nil if not given) are worth the fair value of what is sublet, on
+    the day it starts. None when together they add up to no more than the fair value: the rate would be nil or less."""
     one = Sublease.of({**s, "start": start, "classification": "finance", "rate": "0"})
     flows = receipts(one)
     with localcontext(CTX):
-        if sum((f.amount for f in flows), ZERO) <= fair_value:
+        if sum((f.amount for f in flows), ZERO) + one.residual <= fair_value:
             return None
 
         def worth(r: Decimal) -> Decimal:
@@ -250,7 +266,7 @@ def rou_fraction(new: dict[str, Any], earlier: list[dict[str, Any]]) -> Decimal 
     back). None for an operating sublease."""
     if new["classification"] != "finance":
         return None
-    kept = 1 - sum((D(o.get("share") or "1") for o in earlier if o["classification"] == "finance" and not o.get("ended")), ZERO)
+    kept = 1 - gone_share(earlier, new["start"])
     return min(D(new["share"]) / kept, ONE) if kept > 0 else ONE
 
 
@@ -291,19 +307,20 @@ def extend(rows: list[dict[str, Any]], journals: list[dict[str, Any]], terms: di
 
             total = sum((f.amount for f in flows), ZERO)
             days = Decimal(days_between(s.start, last))
-            if s.ended:
-                last = s.ended
+            back = s.back  # ended early, or a residual value comes back the day after it ends
+            if back:
+                last = back
             settled = ZERO  # an operating sublease: rent received less income so far
             mk = month_key(s.start)
-            while (f"{mk}-01" < last or (s.ended and f"{mk}-01" == last)) and mk in exact:
+            while (f"{mk}-01" < last or (back and f"{mk}-01" == last)) and mk in exact:
                 nmk = next_month_key(mk)
                 # the net investment at the start includes rent received that day; months run month end to month end
                 first = mk == month_key(s.start)
                 a: Point = (s.start, BEFORE) if first else month_end_at(f"{mk}-01")
-                b: Point = (last, BOUNDARY) if last <= f"{nmk}-01" and not s.ended else month_end_at(f"{nmk}-01")
-                leaving = bool(s.ended) and mk == month_key(s.ended)
+                b: Point = (last, BOUNDARY) if last <= f"{nmk}-01" and not back else month_end_at(f"{nmk}-01")
+                leaving = bool(back) and mk == month_key(back)
                 if leaving:  # rent due before that day is received, rent due on it is not
-                    b = (s.ended, MONTH_END)
+                    b = (back, MONTH_END)
                 got = sum((f.amount for f in flows if a < pos(f) <= b), ZERO)
                 e = exact[mk]
                 if s.classification == "finance":

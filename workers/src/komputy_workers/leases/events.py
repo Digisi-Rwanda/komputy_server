@@ -56,6 +56,8 @@ def event_version(vs: list[Any], ev: dict[str, Any], major_part_pct: Any = 75, e
             rec["framework"] = sme.SMES
         if smes_class and rec["classification"] == "finance":  # 20.17: at the rate implicit in the sublease
             rec["rate"], rec["fairValue"] = str(smes_class[2]), str(D(s["fairValue"]))
+            if D(s.get("residualValue") or "0"):
+                rec["residualValue"] = str(D(s["residualValue"]))
         frac = None if rec["classification"] == "operating" else sublease.rou_fraction(rec, subs)
         terms["subleases"] = [*subs, rec]
         return version_ns(
@@ -225,22 +227,34 @@ async def smes_preview(conn: Any, payload: LeasesEventPreviewPayload, lease: Any
             fair = D(s.get("fairValue") or "0")
         except ArithmeticError:
             return {**empty, "errors": {"fairValue": "Enter what the part you sublet is worth as a number."}}
+        try:
+            resid = D(s.get("residualValue") or "0")
+        except ArithmeticError:
+            resid = D(-1)
+        if resid < 0:
+            return {**empty, "errors": {"residualValue": "Enter what it will be worth when it comes back as a number, or leave it empty."}}
+        if resid and not operating and s["endDate"] >= ch[-1].terms["endDate"]:
+            return {**empty, "errors": {"residualValue": ("The sublease runs to the end of your own lease, so nothing comes back to you: "
+                                                          "what is left goes back to your landlord. Leave this empty.")}}
+        implicit = None
+        if not operating and fair > 0:  # the rate at which the rent and what comes back are worth the fair value (20.17)
+            implicit = sublease.implicit_rate(s, ev["effectiveDate"], ch[-1].terms["commencementDate"], fair, await day_count(conn, payload.tenantId))
         suggested, why, err = sme.sublease_class(s, ev["effectiveDate"], ch[-1].terms, (ch[-1].rate or {}).get("value"), operating, dict((row.facts or {}) if row is not None else {}),
-                                                 await rules.params(conn, "sme_lease_classification", ch[0].terms["commencementDate"]))
+                                                 await rules.params(conn, "sme_lease_classification", ch[0].terms["commencementDate"]),
+                                                 implicit if implicit is not None else (D(0) if fair > 0 else None))
         if err:
             return {**empty, "errors": {"sublease": err}}
         if operating:
             basis = why
         else:
-            implicit = None
             if (s.get("classification") or suggested) == "finance":
                 if fair <= 0:
                     return {**empty, "errors": {"fairValue": ("This sublease is a finance lease. It is measured at the rate implicit in it (IFRS for SMEs 20.17), which Komputy works out "
                                                               "from what the part you sublet is worth on the day it starts: enter that fair value.")}}
-                implicit = sublease.implicit_rate(s, ev["effectiveDate"], ch[-1].terms["commencementDate"], fair, await day_count(conn, payload.tenantId))
                 if implicit is None:
-                    return {**empty, "errors": {"fairValue": ("The rent they pay adds up to no more than that, so what you sublet would still be worth something when it comes back "
-                                                              "(an unguaranteed residual value, IFRS for SMEs 20.17(b)). Komputy doesn't measure that: check the fair value, or record this sublease outside Komputy.")}}
+                    return {**empty, "errors": {"fairValue": ("The rent they pay" + (" and what comes back at the end add" if resid else " adds") + " up to no more than that, so the rate "
+                                                              "in the sublease would be nil or less. Check the fair value. If what you sublet will still be worth something when it "
+                                                              "comes back, enter that too (its unguaranteed residual value, IFRS for SMEs 20.17(b)).")}}
             given = (suggested, why, implicit)
     v, errs = event_version(vs, ev, 75, "operating" if operating else "none", basis, given)
     if v is not None and not operating and v.event in ("term", "modification") and not (v.rate or {}).get("value"):

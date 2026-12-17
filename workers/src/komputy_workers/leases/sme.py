@@ -329,6 +329,13 @@ def sublet_inputs(inputs: list[dict[str, Any]], chain: list[Any]) -> tuple[list[
         at = max(i for i, x in enumerate(out) if x["start"] <= on)
         out.insert(at + 1, {"start": on, "terms": out[at]["terms"], "rate": out[at]["rate"], "event": v.event, "terminationPenalty": None,
                             "scopeDecrease": str(v.scope_decrease) if v.event == "sublease" and v.scope_decrease is not None else None})
+    end = chain[-1].terms["endDate"]
+    for s in subs:  # a residual value comes back the day after the sublease ends, like an early end (20.17(b))
+        on = add_days(s["endDate"], 1)
+        if sme_finance(s) and not s.get("ended") and D(s.get("residualValue") or "0") and on <= end:
+            at = max(i for i, x in enumerate(out) if x["start"] <= on)
+            out.insert(at + 1, {"start": on, "terms": out[at]["terms"], "rate": out[at]["rate"], "event": "sublease_end", "terminationPenalty": None,
+                                "scopeDecrease": None})
     return out, True
 
 
@@ -337,9 +344,10 @@ OPERATING_BASIS = ("Your own lease is an operating lease, so the risks and rewar
 
 
 def sublease_class(s: dict[str, Any], start: str, head: dict[str, Any], rate: Any, operating: bool, facts: dict[str, Any],
-                   guide: dict[str, Any] | None = None) -> tuple[str, str, str]:
-    """(class Komputy suggests, why, error) for a sublease, tested against the asset itself (20.5(c), (d)). The error is
-    empty unless the facts are missing; then the other two are."""
+                   guide: dict[str, Any] | None = None, implicit: Any = None) -> tuple[str, str, str]:
+    """(class Komputy suggests, why, error) for a sublease, tested against the asset itself (20.5(c), (d)). `implicit`:
+    the rate implicit in it, when the fair value of what is sublet is given. The error is empty unless the facts are
+    missing; then the other two are."""
     from komputy_workers.leases.domain import sublease
 
     if operating:
@@ -353,15 +361,21 @@ def sublease_class(s: dict[str, Any], start: str, head: dict[str, Any], rate: An
     if years * 100 >= life * D(g["majorPartPct"]):
         return "finance", (f"The sublease runs {years:.1f} years, the major part of the asset's {life.normalize():f}-year economic life, so the risks and rewards "
                            "of what you sublet pass to them: it is a finance lease (IFRS for SMEs 20.5(c))."), ""
-    one = sublease.Sublease.of({**s, "start": start, "classification": "finance", "rate": str(rate or "0")})
-    own = s.get("fairValue") not in (None, "") and D(s["fairValue"]) > 0  # what is sublet, on the day
+    # 20.5(d): the minimum lease payments alone, without the residual value, at the rate implicit in the sublease when
+    # its fair value is given (`implicit`), else at your own lease's rate against a share of the asset's fair value
+    one = sublease.Sublease.of({**s, "residualValue": "0", "start": start, "classification": "finance", "rate": str(implicit if implicit is not None else rate or "0")})
+    own = implicit is not None
     fv = D(s["fairValue"]) if own else (D(facts.get("fairValue")) * one.share if facts.get("fairValue") not in (None, "") else D(0))
+    where = ("even before discounting" if not D(implicit) else "at the rate implicit in the sublease") if own else "at your lease's rate"
     if fv > 0:
         with localcontext(CTX):
             pv = sublease.net_investment(one, sublease.receipts(one), (start, sublease.BEFORE), head["commencementDate"], "periodic")
         if pv * 100 >= fv * D(g["substantiallyAllPct"]):
-            return "finance", (f"The rent they pay is worth {pv:,.0f} today at your lease's rate, substantially all of the fair value of what you sublet ({fv:,.0f}), "
+            return "finance", (f"The rent they pay is worth {pv:,.0f} today {where}, substantially all of the fair value of what you sublet ({fv:,.0f}), "
                                "so it is a finance lease (IFRS for SMEs 20.5(d))."), ""
+        return "operating", (f"The sublease runs {years:.1f} years of the asset's {life.normalize():f}-year economic life, and the rent they pay is worth {pv:,.0f} "
+                             f"today {where}, short of the fair value of what you sublet ({fv:,.0f}): you keep the risks and rewards of the asset, "
+                             "so it is an operating lease (IFRS for SMEs 20.4-20.5)."), ""
     return "operating", (f"The sublease runs {years:.1f} years of the asset's {life.normalize():f}-year economic life, so you keep the risks and rewards of the asset: "
                          "it is an operating lease (IFRS for SMEs 20.4-20.5)."), ""
 
