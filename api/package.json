@@ -16,7 +16,8 @@
     "openapi": "tsup && node dist/openapi.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/migrate.ts",
-    "db:seed": "tsx src/seed.ts"
+    "db:seed": "tsx src/seed.ts",
+    "db:check-isolation": "tsx src/check-isolation.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.840.0",

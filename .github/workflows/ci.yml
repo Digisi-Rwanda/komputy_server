@@ -39,6 +39,8 @@ jobs:
       - run: npm run build
       - name: Migrate twice (idempotent)
         run: node dist/migrate.js && node dist/migrate.js
+      - name: One company never sees another (and nothing shows by default)
+        run: npm run db:check-isolation
 
   workers:
     runs-on: ubuntu-latest
