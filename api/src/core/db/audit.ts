@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { ClsService } from "nestjs-cls";
-import { asc, desc, gt, isNotNull, sql } from "drizzle-orm";
+import { asc, gt, sql } from "drizzle-orm";
 import { auditLogs } from "@/db/schema";
 import type { RequestStore } from "../http/context";
 import { newId } from "./ids";
@@ -30,9 +30,8 @@ export class AuditService {
 
   /** Appends a hash-chained row in the caller's tx (rolls back with it). Call it last: the chain lock is held until commit. */
   async record(tx: Tx, e: AuditEntry) {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('audit_logs_chain'))`);
-    const [last] = await tx.select({ seq: auditLogs.chainSeq, hash: auditLogs.chainHash }).from(auditLogs)
-      .where(isNotNull(auditLogs.chainSeq)).orderBy(desc(auditLogs.chainSeq)).limit(1);
+    // Locks the chain and reads its last link, which may be another company's row (RLS hides those from this tx).
+    const [last] = (await tx.execute(sql`select seq, hash from audit_chain_head()`)) as unknown as { seq: string | number | null; hash: string | null }[];
     const on = this.cls.isActive();
     const user = on ? this.cls.get("user") : null;
     const row: Hashed = {
@@ -41,7 +40,7 @@ export class AuditService {
       details: { before: e.before, after: e.after, reason: e.reason, ...(user?.act && { onBehalfOf: user.id }), ...(on && { requestId: this.cls.get("requestId") || undefined }) },
       createdAt: new Date(),
     };
-    const prev = last?.hash ?? GENESIS, seq = (last?.seq ?? 0) + 1;
+    const prev = last?.hash ?? GENESIS, seq = Number(last?.seq ?? 0) + 1;
     await tx.insert(auditLogs).values({
       ...row, ipAddress: on ? this.cls.get("ip") || null : null, userAgent: on ? this.cls.get("ua") || null : null,
       chainSeq: seq, chainPrev: prev, chainHash: linkHash(prev, seq, row),
