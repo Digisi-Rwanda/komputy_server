@@ -31,8 +31,9 @@ def ctx(name: str, tenant_id: str, run_id: str | None) -> JobContext:
 
 
 async def sql(q: str, **params: Any) -> list[Any]:
-    # System connection (no app.tenant_id): fixtures and assertions see every row.
+    # System connection (app.system): fixtures and assertions see every row.
     async with engine.begin() as conn:
+        await conn.execute(text("select set_config('app.system', 'on', true)"))
         res = await conn.execute(text(q), params)
         return list(res.mappings().all()) if res.returns_rows else []
 

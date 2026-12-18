@@ -1,5 +1,5 @@
 // Platform (staff console) demo data, from komputy_web src/data/mock/platform.ts + src/mock/platform.ts. Idempotent (fixed ids, on conflict do nothing).
-// Call as system (no app.tenant_id). Staff logins get no password here: the auth seed (N1) sets credentials by email.
+// Call as system (app.system). Staff logins get no password here: the auth seed (N1) sets credentials by email.
 import { and, eq, isNull } from "drizzle-orm";
 import {
   accessRequests,

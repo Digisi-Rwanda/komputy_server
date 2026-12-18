@@ -1,5 +1,5 @@
 // `make seed` (owner: N1): the demo world of komputy_web src/data/mock + src/mock, then ECL (N2), leases (N3), platform (N4).
-// Idempotent: fixed ids + on conflict do nothing. Runs as system (no app.tenant_id: RLS lets every row through).
+// Idempotent: fixed ids + on conflict do nothing. Runs as system (app.system: RLS lets every row through).
 // Every account signs in with `Komputy2026`. Aline, Jean and Divine have MFA on (secret DEMO_TOTP_SECRET below).
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";

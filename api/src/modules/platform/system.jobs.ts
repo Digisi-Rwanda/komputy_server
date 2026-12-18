@@ -191,7 +191,7 @@ export class SystemJobs {
   async trialReminders() {
     const now = new Date(),
       in3 = new Date(now.getTime() + 3 * DAY);
-    const ending = await this.db
+    const ending = await this.tx.runAsSystem((tx) => tx
       .select({ e: entitlements, tenant: tenants.name })
       .from(entitlements)
       .innerJoin(tenants, eq(tenants.id, entitlements.tenantId))
@@ -201,7 +201,7 @@ export class SystemJobs {
           lt(entitlements.trialEndsAt, in3),
           isNull(tenants.deletedAt),
         ),
-      );
+      ));
     let reminded = 0;
     for (const { e, tenant } of ending) {
       const [sent] = await this.db
@@ -316,7 +316,7 @@ export class SystemJobs {
         last?.at ??
         new Date(now.getTime() - (u.digest === "weekly" ? 7 : 1) * DAY);
       if (now.getTime() - since.getTime() < 20 * 3600e3) continue; // already sent today (re-runs are safe)
-      const items = await this.db
+      const items = await this.tx.runAsSystem((tx) => tx
         .select({
           title: userNotifications.title,
           body: userNotifications.body,
@@ -332,7 +332,7 @@ export class SystemJobs {
           ),
         )
         .orderBy(desc(userNotifications.createdAt))
-        .limit(30);
+        .limit(30));
       if (!items.length) continue;
       await this.tx.runAsSystem(async (tx) => {
         const n = items.length;

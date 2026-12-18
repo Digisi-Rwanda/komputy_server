@@ -18,21 +18,22 @@ export class TxService {
     return this.cls.get("user")?.tenantId ?? this.cls.get("tenantId") ?? null;
   }
 
-  /** Transaction with `SET LOCAL app.tenant_id` so RLS hides other tenants' rows even if a filter is forgotten. */
+  /** Transaction with `SET LOCAL app.tenant_id` so RLS hides other tenants' rows even if a filter is forgotten.
+   *  With no current tenant it sees no tenant rows at all. `{ tenantId: null }` asks for system access, as runAsSystem. */
   run<T>(fn: (tx: Tx) => Promise<T>, opts: TxOpts = {}): Promise<T> {
-    return this.exec(fn, opts.tenantId !== undefined ? opts.tenantId : this.tenantId(), opts);
+    return this.exec(fn, opts.tenantId !== undefined ? opts.tenantId : this.tenantId(), opts.tenantId === null, opts);
   }
 
-  /** Cross-tenant work (crons, staff console, relay). Unset app.tenant_id = RLS lets every row through by design. */
+  /** Cross-tenant work (crons, staff console, sign-in): app.system is what lets every row through, and only here. */
   runAsSystem<T>(fn: (tx: Tx) => Promise<T>, opts: Omit<TxOpts, "tenantId"> = {}): Promise<T> {
-    return this.exec(fn, null, opts);
+    return this.exec(fn, null, true, opts);
   }
 
-  private async exec<T>(fn: (tx: Tx) => Promise<T>, tenantId: string | null, opts: TxOpts): Promise<T> {
+  private async exec<T>(fn: (tx: Tx) => Promise<T>, tenantId: string | null, system: boolean, opts: TxOpts): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.db.transaction(async (tx) => {
-          await tx.execute(sql`select set_config('app.tenant_id', ${tenantId ?? ""}, true)`);
+          await tx.execute(sql`select set_config('app.tenant_id', ${tenantId ?? ""}, true), set_config('app.system', ${system ? "on" : "off"}, true)`);
           return fn(tx);
         }, opts.isolation ? { isolationLevel: opts.isolation } : undefined);
       } catch (e) {

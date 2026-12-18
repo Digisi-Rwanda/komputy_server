@@ -31,16 +31,17 @@ def table(name: str) -> Table:
 
 @asynccontextmanager
 async def tenant_tx(tenant_id: str) -> AsyncIterator[AsyncConnection]:
-    """One transaction with RLS scoped to tenant_id (set_config is transaction-local)."""
+    """One transaction with RLS scoped to tenant_id (set_config is transaction-local). An empty tenant_id sees nothing."""
     await _reflect()
     async with engine.begin() as conn:
-        await conn.execute(text("select set_config('app.tenant_id', :t, true)"), {"t": tenant_id})
+        await conn.execute(text("select set_config('app.tenant_id', :t, true), set_config('app.system', 'off', true)"), {"t": tenant_id})
         yield conn
 
 
 @asynccontextmanager
 async def system_tx() -> AsyncIterator[AsyncConnection]:
-    """Cross-tenant transaction (crons): app.tenant_id stays unset, so RLS lets every row through by design."""
+    """Cross-tenant transaction (crons): app.system is what lets every row through RLS, and only here."""
     await _reflect()
     async with engine.begin() as conn:
+        await conn.execute(text("select set_config('app.tenant_id', '', true), set_config('app.system', 'on', true)"))
         yield conn
