@@ -330,6 +330,13 @@
       "when": 1797587711508,
       "tag": "0046_audit_chain_head",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797587761903,
+      "tag": "0047_remaining_tenant_rls",
+      "breakpoints": true
     }
   ]
 }

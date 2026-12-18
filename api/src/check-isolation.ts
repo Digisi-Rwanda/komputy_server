@@ -3,11 +3,11 @@
 // Everything happens in one transaction that is rolled back.
 import postgres from "postgres";
 
-// Tables with a tenant_id and no RLS, on purpose: COPY FROM isn't allowed on a table with RLS (ECL results), and these
-// three also hold rows of no tenant. A new tenant table must have the policy or be added here with a reason.
-const NO_RLS = ["ecl_pd_results", "ecl_lgd_results", "ecl_ead_results", "ecl_loan_summaries", "ecl_run_exceptions", "audit_logs", "files", "outbox"];
+// Every table with a tenant_id must have the policy. There are no exceptions; a new one needs a very good reason.
 const ROLE = "komputy_isolation_check";
 class Rollback extends Error {}
+/** False when the policy refused the write; any other error is a fault in this check. */
+const refused = (e: unknown) => { if ((e as { code?: string }).code !== "42501") throw e; return false; };
 
 void (async () => {
   const url = process.env.DATABASE_URL;
@@ -22,7 +22,6 @@ void (async () => {
       from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attname = 'tenant_id' and not a.attisdropped
       where c.relkind = 'r' and c.relnamespace = 'public'::regnamespace order by 1`;
     for (const { t, rls, policies } of all) {
-      if (NO_RLS.includes(t)) continue;
       tables++;
       const q = policies?.length === 1 ? policies[0] : "";
       if (!rls || !q.includes("app.system") || !q.includes("NULLIF(current_setting('app.tenant_id'")) bad.push(`${t}: no tenant_isolation policy that denies by default`);
@@ -30,7 +29,7 @@ void (async () => {
 
     await tx`set local session_replication_role = replica`; // the rows below need no parents
     await tx`insert into workspace_notes (id, tenant_id, body) values ('iso_a', 'iso_tenant_a', 'a'), ('iso_b', 'iso_tenant_b', 'b')`;
-    await tx.unsafe(`create role ${ROLE} nosuperuser nobypassrls; grant select, insert, update on workspace_notes to ${ROLE}; set local role ${ROLE}`);
+    await tx.unsafe(`create role ${ROLE} nosuperuser nobypassrls; grant select, insert, update on workspace_notes, audit_logs, outbox to ${ROLE}; set local role ${ROLE}`);
     const seen = async (tenant: string, system: string) => {
       await tx`select set_config('app.tenant_id', ${tenant}, true), set_config('app.system', ${system}, true)`;
       return (await tx<{ id: string }[]>`select id from workspace_notes where id in ('iso_a', 'iso_b') order by id`).map((r) => r.id).join(",");
@@ -48,8 +47,21 @@ void (async () => {
     await seen("iso_tenant_a", "off");
     const moved = await tx`update workspace_notes set body = 'x' where id = 'iso_b'`;
     if (moved.count) bad.push("company A changed company B's row");
-    const wrote = await tx.savepoint((s) => s`insert into workspace_notes (id, tenant_id, body) values ('iso_c', 'iso_tenant_b', 'c')`).then(() => true, () => false);
+    const wrote = await tx.savepoint((s) => s`insert into workspace_notes (id, tenant_id, body) values ('iso_c', 'iso_tenant_b', 'c')`).then(() => true, refused);
     if (wrote) bad.push("company A wrote a row for company B");
+    // A company may add a row of no company to these two, but never read it back; the chain head still comes through.
+    for (const t of ["audit_logs", "outbox"]) {
+      const cols = t === "outbox" ? "id, tenant_id, type, queue, payload" : "id, tenant_id, action, resource_type, chain_seq, chain_hash";
+      const rest = t === "outbox" ? "'iso', 'default', '{}'" : "'iso', 'iso', 9007199254740000, 'iso-hash'";
+      await tx.unsafe(`insert into ${t} (${cols}) values ('iso_n', null, ${rest})`);
+      if ((await tx.unsafe(`select 1 from ${t} where id = 'iso_n'`)).length) bad.push(`${t}: company A read a row of no company`);
+      const other = await tx.savepoint((s) => s.unsafe(`insert into ${t} (${cols}) values ('iso_b', 'iso_tenant_b', ${rest.replace("0000,", "0001,")})`)).then(() => true, refused);
+      if (other) bad.push(`${t}: company A wrote a row for company B`);
+    }
+    const [head] = await tx<{ hash: string }[]>`select hash from audit_chain_head()`;
+    if (head.hash !== "iso-hash") bad.push(`audit chain head: got ${head.hash}`);
+    const [{ after }] = await tx<{ after: string }[]>`select current_setting('app.system', true) as after`;
+    if (after !== "off") bad.push("audit_chain_head left system access on");
     throw new Rollback();
   }).catch((e: unknown) => { if (!(e instanceof Rollback)) throw e; });
   await sql.end();
