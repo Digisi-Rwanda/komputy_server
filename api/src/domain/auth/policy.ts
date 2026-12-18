@@ -81,6 +81,12 @@ export function canChangeRole(actor: Principal, target: { workspaceRole: Workspa
   return true;
 }
 
+/** The browser signs a person out after 30 minutes without input (web IdleSignOut). It says "still here" at most every 5
+ *  minutes by refreshing, so the server, which only sees refreshes, allows those 5 on top. This catches a browser that was
+ *  closed or asleep when the 30 minutes ran out. */
+export const IDLE_LIMIT_MS = 35 * 60_000;
+export const idleExpired = (lastActiveAt: Date, now = new Date()): boolean => now.getTime() - lastActiveAt.getTime() > IDLE_LIMIT_MS;
+
 /** Segregation of duties: a reviewer can never approve their own submission (LC-01, CA5, W15). */
 export const canApprove = (p: Principal, preparerId: string) => p.userId !== preparerId;
 

@@ -37,6 +37,7 @@ import type {
   StaffRole,
   WorkspaceRole,
 } from "@/domain/auth/policy";
+import { idleExpired } from "@/domain/auth/policy";
 import { isEmail, passwordOk } from "@/domain/auth/password";
 import { entitlementsFor } from "../entitlements/entitlements.read";
 import { NotificationsService } from "../notifications/notifications.service";
@@ -272,6 +273,10 @@ export class AuthService {
         tokenHash: raw.hash,
         expiresAt: new Date(Date.now() + REFRESH_TTL_S * 1000),
       });
+    await tx
+      .update(sessions)
+      .set({ lastActiveAt: new Date() })
+      .where(eq(sessions.id, sessionId));
     const {
       suspended: _s,
       mfaPending: _m,
@@ -1022,7 +1027,7 @@ export class AuthService {
         // CA7 workspace policy: sessions older than the workspace's limit end here (staff keep the platform-wide limit).
         if (s.activeOrganizationId) {
           const [t] = await tx
-            .select({ hours: tenants.sessionTimeoutHours })
+            .select({ hours: tenants.sessionTimeoutHours, idle: tenants.idleSignout })
             .from(tenants)
             .where(eq(tenants.id, s.activeOrganizationId));
           const [st] = await tx
@@ -1035,6 +1040,10 @@ export class AuthService {
             Date.now() - s.createdAt.getTime() > t.hours * 3600e3
           ) {
             await this.revokeSessions(tx, [s.id], "workspace_timeout");
+            return { error: "expired" as const };
+          }
+          if (t?.idle && idleExpired(s.lastActiveAt)) {
+            await this.revokeSessions(tx, [s.id], "idle");
             return { error: "expired" as const };
           }
         }
@@ -1088,11 +1097,28 @@ export class AuthService {
     return { ok: true };
   }
 
-  async signOut(reply: FastifyReply, u: SessionUser | null, reason?: string) {
-    if (u)
-      await this.tx.run((tx) => this.revokeSessions(tx, [u.sid], "sign_out"), {
-        tenantId: null,
-      });
+  /** `raw`: the refresh cookie. It names the session when the access cookie has expired, which is usual after idling. */
+  async signOut(reply: FastifyReply, u: SessionUser | null, raw?: string, reason?: string) {
+    await this.tx.run(
+      async (tx) => {
+        let sid = u?.sid;
+        if (!sid && raw) {
+          const [rt] = await tx
+            .select({ sid: refreshTokens.sessionId })
+            .from(refreshTokens)
+            .where(
+              and(
+                eq(refreshTokens.tokenHash, this.tokens.hashOpaque(raw)),
+                eq(refreshTokens.isRevoked, false),
+              ),
+            );
+          sid = rt?.sid;
+        }
+        if (sid)
+          await this.revokeSessions(tx, [sid], reason === "idle" ? "idle" : "sign_out");
+      },
+      { tenantId: null },
+    );
     this.cookies.clear(reply);
     return {
       next: reason === "idle" ? "/sign-in?expired=1" : "/sign-in?signed-out=1",

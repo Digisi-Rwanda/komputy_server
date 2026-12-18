@@ -53,7 +53,7 @@ export class AuthController {
 
   @Post("sign-out")
   @Route({ auth: "public", idempotent: false, supportOk: true, out: NextOut })
-  signOut(@Body() b: SignOutDto, @CurrentUser() u: SessionUser | null, @Res({ passthrough: true }) r: Reply) { return this.svc.signOut(r, u, b?.reason); }
+  signOut(@Body() b: SignOutDto, @CurrentUser() u: SessionUser | null, @Req() q: Rq, @Res({ passthrough: true }) r: Reply) { return this.svc.signOut(r, u, q.cookies?.[REFRESH_COOKIE], b?.reason); }
 
   @Get("session")
   @Route({ auth: "user", out: SessionOut })

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ACTIONS, can, canApprove, canChangeRole, type Principal } from "./policy";
+import { ACTIONS, can, canApprove, canChangeRole, idleExpired, type Principal } from "./policy";
 
 const base: Principal = { userId: "u", email: "u@x.rw", name: "U", sessionId: "s", mfa: true, staff: null, tenantId: "t", membershipId: "m", workspaceRole: "member", services: { ecl: "analyst", leases: "none" } };
 const as = (o: Partial<Principal>): Principal => ({ ...base, ...o });
@@ -40,4 +40,9 @@ test("service roles and segregation of duties", () => {
   expect(can(viewer, "ecl.view") && !can(viewer, "ecl.prepare") && can(viewer, "leases.view") && !can(viewer, "leases.prepare"), "viewers read only").toBe(true);
   expect(canApprove(base, "u"), "no self-approval").toBe(false);
   expect(canApprove(base, "other")).toBe(true);
+});
+test("an idle session ends 35 minutes after its last refresh", () => {
+  const at = new Date("2026-12-18T10:00:00Z"), after = (min: number) => new Date(at.getTime() + min * 60_000);
+  expect(idleExpired(at, after(34))).toBe(false);
+  expect(idleExpired(at, after(36))).toBe(true);
 });
