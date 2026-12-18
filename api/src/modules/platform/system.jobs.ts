@@ -204,7 +204,7 @@ export class SystemJobs {
       ));
     let reminded = 0;
     for (const { e, tenant } of ending) {
-      const [sent] = await this.db
+      const [sent] = await this.tx.runAsSystem((tx) => tx
         .select({ id: auditLogs.id })
         .from(auditLogs)
         .where(
@@ -212,7 +212,7 @@ export class SystemJobs {
             eq(auditLogs.action, "trial.reminder_sent"),
             eq(auditLogs.resourceId, e.id),
           ),
-        );
+        ));
       if (sent) continue;
       const name = NAME[e.service as Svc] ?? e.service;
       const days = Math.max(
@@ -301,7 +301,7 @@ export class SystemJobs {
       );
     let sent = 0;
     for (const u of people) {
-      const [last] = await this.db
+      const [last] = await this.tx.runAsSystem((tx) => tx
         .select({ at: auditLogs.createdAt })
         .from(auditLogs)
         .where(
@@ -311,7 +311,7 @@ export class SystemJobs {
           ),
         )
         .orderBy(desc(auditLogs.createdAt))
-        .limit(1);
+        .limit(1));
       const since =
         last?.at ??
         new Date(now.getTime() - (u.digest === "weekly" ? 7 : 1) * DAY);
@@ -361,7 +361,7 @@ export class SystemJobs {
   /** Walks the audit hash chain; a break is logged as an error (alerting picks it up). */
   @Cron("audit.verify", "0 4 * * *")
   async auditVerify() {
-    const broken = await this.audit.verify(this.db);
+    const broken = await this.tx.runAsSystem((tx) => this.audit.verify(tx));
     if (broken !== null)
       this.log.error({ event: "audit.chain_broken", seq: broken });
     return { broken };

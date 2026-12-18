@@ -1676,10 +1676,12 @@ export class PlatformService {
       ),
     );
     const [[{ unsent }], [{ pending }], [{ dead }]] = await Promise.all([
-      this.db
-        .select({ unsent: count() })
-        .from(outbox)
-        .where(isNull(outbox.sentAt)),
+      this.tx.runAsSystem((tx) =>
+        tx
+          .select({ unsent: count() })
+          .from(outbox)
+          .where(isNull(outbox.sentAt)),
+      ),
       this.db
         .select({ pending: count() })
         .from(emailOutbox)

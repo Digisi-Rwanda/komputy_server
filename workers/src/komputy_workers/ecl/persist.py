@@ -2,8 +2,8 @@
 
 Port of komputy_server apps/results/{bulk_insert,pd_observation}.py onto the Drizzle tables (ecl_pd_results,
 ecl_lgd_results, ecl_ead_results, ecl_loan_summaries, ecl_run_exceptions, ecl_pd_observation_snapshots).
-Rows go in with COPY on the caller's connection (same transaction), floats into numeric at the column's scale,
-exactly as the original's asyncpg copy_records_to_table.
+Rows go in with COPY on the caller's connection (same transaction), floats into numeric at the column's scale.
+COPY goes into a temporary table, then INSERT ... SELECT: Postgres refuses COPY FROM on a table with row-level security.
 """
 
 from __future__ import annotations
@@ -43,11 +43,15 @@ async def _copy(conn: AsyncConnection, tbl: str, cols: tuple[str, ...], records:
     raw = await conn.get_raw_connection()
     pg = raw.driver_connection  # psycopg AsyncConnection, inside the caller's transaction
     assert pg is not None
-    sql = f"COPY {tbl} ({', '.join(cols)}) FROM STDIN"
-    for i in range(0, len(records), BATCH_SIZE):
-        async with pg.cursor() as cur, cur.copy(sql) as copy:  # type: ignore[union-attr]
-            for rec in records[i : i + BATCH_SIZE]:
-                await copy.write_row(rec)
+    names, tmp = ", ".join(cols), f"load_{tbl}"
+    async with pg.cursor() as cur:  # type: ignore[union-attr]
+        await cur.execute(f"CREATE TEMP TABLE {tmp} ON COMMIT DROP AS SELECT {names} FROM {tbl} WITH NO DATA")  # noqa: S608 (our own table and column names)
+        for i in range(0, len(records), BATCH_SIZE):
+            async with cur.copy(f"COPY {tmp} ({names}) FROM STDIN") as copy:
+                for rec in records[i : i + BATCH_SIZE]:
+                    await copy.write_row(rec)
+        await cur.execute(f"INSERT INTO {tbl} ({names}) SELECT {names} FROM {tmp}")  # noqa: S608
+        await cur.execute(f"DROP TABLE {tmp}")
     return len(records)
 
 

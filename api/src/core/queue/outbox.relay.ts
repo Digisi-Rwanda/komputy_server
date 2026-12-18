@@ -4,6 +4,7 @@ import { and, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { idempotencyKeys, outbox } from "@/db/schema";
 import type { QueueName } from "../db/outbox";
 import { DB, type Db } from "../db/db";
+import { TxService } from "../db/tx";
 import { ALL_QUEUES, Cron, QueueService } from "./queues";
 
 @Injectable()
@@ -13,7 +14,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
   private running?: Promise<void>;
   private stopped = false;
 
-  constructor(@Inject(DB) private readonly db: Db, private readonly queues: QueueService) {}
+  constructor(@Inject(DB) private readonly db: Db, private readonly queues: QueueService, private readonly tx: TxService) {}
 
   onApplicationBootstrap() {
     const tick = () => {
@@ -31,14 +32,14 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
 
   @Cron("outbox.purge", "15 3 * * *")
   async purge() {
-    await this.db.delete(outbox).where(and(isNotNull(outbox.sentAt), lt(outbox.sentAt, sql`now() - interval '7 days'`)));
+    await this.tx.runAsSystem((tx) => tx.delete(outbox).where(and(isNotNull(outbox.sentAt), lt(outbox.sentAt, sql`now() - interval '7 days'`))));
     await this.db.delete(idempotencyKeys).where(lt(idempotencyKeys.createdAt, sql`now() - interval '24 hours'`));
   }
 
   /** FOR UPDATE SKIP LOCKED: several relays never double-send; jobId `ob_<id>` dedups a re-relay after a crash. */
   private async drain() {
     for (;;) {
-      const n = await this.db.transaction(async (tx) => {
+      const n = await this.tx.runAsSystem(async (tx) => {
         const rows = await tx.select().from(outbox).where(and(isNull(outbox.sentAt), lte(outbox.runAt, new Date())))
           .orderBy(outbox.id).limit(100).for("update", { skipLocked: true });
         for (const r of rows) {
